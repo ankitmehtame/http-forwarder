@@ -96,6 +96,23 @@ public class SerializerTests
         rule.IgnoredRequestHeaders.SetEquals(["*", "X-.*"]).ShouldBeTrue();
     }
 
+    [Theory]
+    [InlineData("\"https://example.com/path-secret")]
+    [InlineData("ntfy.sh/path-secret")]
+    public void DeserializeFailureReportsPositionWithoutContent(string targetUrlJson)
+    {
+        var json = "[{\"event\":\"test\",\n\"targetUrl\":" + targetUrlJson + "}]";
+
+        var generic = Should.Throw<Exception>(() => JsonUtils.Deserialize<ForwardingRuleDto[]>(json));
+        var typed = Should.Throw<Exception>(() => JsonUtils.Deserialize(json, typeof(ForwardingRuleDto[])));
+
+        foreach (var exception in new[] { generic, typed })
+        {
+            exception.Message.ShouldContain("line 2");
+            exception.ToString().ShouldNotContain("path-secret");
+        }
+    }
+
     [Fact]
     public void SerializesWithContentCorrectly()
     {

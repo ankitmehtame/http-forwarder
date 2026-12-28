@@ -52,6 +52,19 @@ public class ForwardingRulesReaderTests
         logger.Entries.ShouldNotContain(entry => entry.Level >= LogLevel.Warning);
     }
 
+    [Fact]
+    public void Init_WithMalformedRules_DoesNotExposeFileContent()
+    {
+        const string json = """
+        [{ "method": "GET", "event": "test", "targetUrl": "http://example.com/path-secret" "tags": ["local"] }]
+        """;
+
+        var exception = Should.Throw<Exception>(() => LoadRules(json));
+
+        exception.Message.ShouldContain("line 1");
+        exception.ToString().ShouldNotContain("path-secret");
+    }
+
     private static (AppState State, CapturingLogger<ForwardingRulesReader> Logger) LoadRules(string json)
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
