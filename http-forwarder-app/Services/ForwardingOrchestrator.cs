@@ -66,10 +66,13 @@ public sealed class ForwardingOrchestrator(
                         if (OutboundError.IsResponseReadError(ex)) throw OutboundError.Sanitize(ex, response.Response);
                         throw;
                     }
+                    // A retry takes fixed content from the rule, so do not store a copy. If the rule later
+                    // loses its content, the retry would treat the copy as the caller's body and could log it.
+                    var usesFixedContent = response.Rule.Content is not null && !response.Rule.HasContent;
                     var now = clock.UtcNow;
                     var failedRequest = new FailedRequest(
                         Id: Guid.NewGuid(), Rule: response.Rule.ToMinimal(), RequestHostUrl: requestBaseUrl ?? string.Empty,
-                        RequestBody: body ?? string.Empty, RequestHeaders: headers.ToImmutableSortedDictionary(StringComparer.OrdinalIgnoreCase),
+                        RequestBody: usesFixedContent ? string.Empty : body ?? string.Empty, RequestHeaders: headers.ToImmutableSortedDictionary(StringComparer.OrdinalIgnoreCase),
                         FirstAttempt: now, LastAttempt: now, AttemptCount: 1, NextAttempt: now.Add(Constants.RetryIntervalMin), LastError: error);
                     try { storage.Store(failedRequest); }
                     finally { response.Response.Dispose(); }

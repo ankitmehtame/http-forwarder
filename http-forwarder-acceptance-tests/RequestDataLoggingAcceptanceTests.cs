@@ -126,31 +126,35 @@ public sealed class RequestDataLoggingAcceptanceTests : IDisposable
         _logs.Entries.ShouldNotContain(entry => entry.Contains(TokenSecret));
     }
 
-    [Fact]
-    public async Task McpFixedContentIsNotLoggedWhenTheRuleOptsIn()
+    [Theory]
+    [InlineData("new-content-value")]
+    [InlineData(null)]
+    public async Task McpFixedContentIsNotLoggedWhenTheRuleOptsIn(string? newContent)
     {
         const string fixedContent = "fixed-content-value";
         _backend.StatusCode = HttpStatusCode.ServiceUnavailable;
         using var baseFactory = CreateBaseFactory();
         using var factory = Configure(baseFactory, new ForwardingRule("POST", EventName, "https://backend.test/")
         {
+            HasContent = false,
             Content = fixedContent,
             Mcp = new("fixed_content", "Send fixed content"),
             Retry = RuleRetry.AllowedDefault,
             Logging = new RuleLogging { Body = true }
         });
 
+        ForwardingMcpTools.ValidateRules(factory.Services.GetRequiredService<AppState>());
+
         await CallMcpTool(factory, "fixed_content", []);
-        // The stored retry keeps the old content after the rule changes.
-        const string newContent = "new-content-value";
+        // The rule changes while the retry is pending.
         var state = factory.Services.GetRequiredService<AppState>();
         state.Rules = [state.Rules.Single() with { Content = newContent }];
         var clock = (FakeClock)factory.Services.GetRequiredService<ISystemClock>();
         clock.AddTime(TimeSpan.FromSeconds(31));
         await factory.Services.GetRequiredService<ManualRetryBackgroundService>().ProcessPendingRequestsAsync(clock.UtcNow, CancellationToken.None);
 
-        _backend.Bodies.ShouldBe([fixedContent, newContent]);
-        _logs.Entries.ShouldNotContain(entry => entry.Contains(fixedContent) || entry.Contains(newContent));
+        _backend.Bodies.ShouldBe([fixedContent, newContent ?? string.Empty]);
+        _logs.Entries.ShouldNotContain(entry => entry.Contains("-content-value"));
     }
 
     private static async Task<ModelContextProtocol.Protocol.CallToolResult> CallMcpTool(WebApplicationFactory<Program> factory, string toolName, Dictionary<string, object?> arguments)
