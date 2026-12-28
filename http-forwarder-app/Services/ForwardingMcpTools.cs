@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using http_forwarder_app.Core;
 using http_forwarder_app.Models;
+using http_forwarder_app.Utils;
 using Json.Schema;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
@@ -62,7 +63,7 @@ public sealed class ForwardingMcpToolExecutor(ForwardingOrchestrator orchestrato
             if (outcome.Response is { } response)
             {
                 var nominated = response.Headers.Connection.SelectMany(x => x.Split(',', StringSplitOptions.TrimEntries)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                var masked = configuration.GetMaskedHeadersValue().Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var masked = configuration.CreateMaskedHeaders();
                 foreach (var header in response.Headers.Concat(response.Content.Headers))
                     if (!Forbidden.Contains(header.Key) && !nominated.Contains(header.Key) && !masked.Contains(header.Key))
                         resultHeaders[header.Key] = string.Join(", ", header.Value);

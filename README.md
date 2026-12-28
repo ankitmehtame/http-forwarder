@@ -45,7 +45,7 @@ The application is configured through environment variables. Most routing is don
 - `PUBLISHER_ENABLED` — If `true`, rules not matching this instance's tag are published to Pub/Sub for other instances to process.
 - `PUBSUB_TOPIC_ID` / `PUBSUB_TOPIC_ID_<NAME>` — Pub/Sub topic IDs for remote publishing.
 - `PUBSUB_SUBSCRIPTION_ID` / `PUBSUB_SUBSCRIPTION_ID_<NAME>` — Pub/Sub subscription IDs.
-- `MASKED_HEADERS` — Comma-separated header keys to mask in logs.
+- `MASKED_HEADERS` — Comma-separated header names to mask in logs and omit from MCP results, in addition to the built-in list. The built-in list covers common credential headers such as `Authorization`, `Cookie`, `X-Api-Key` and `X-Serverless-Authorization`, and this setting cannot remove names from it. Add any custom header that carries a secret.
 - `PORT` — HTTP port to listen on (default: `8080`, also used for the container).
 - `STORAGE_DIR_PATH` — Path for temporary storage of failed requests (default: `storage`).
 - `RETRY_POLICY_MAX_CONCURRENCY` — Max concurrent retry attempts (default: `4`)
@@ -196,6 +196,7 @@ Success/Failure: If a retry attempt is successful, the request is removed from t
 - Ensure the container/network can reach the private target (firewalls, VPNs, and Docker network settings can block access).
 - Use logs to diagnose header transformations or backend errors. Each forward logs its event, method, target scheme and host, status code and duration.
 - The forwarder does not log the path, query or user info of a `targetUrl`, because these can hold secrets. Check `rules.json` for the full URL. There is one exception. If a rule targets this app's own forward route, such as `/forward/{eventName}`, that event name is logged like any other, so do not put a secret there. The built-in `HttpClient` logs are removed, so a `System.Net.Http` log level has no effect on forwarding.
+- The forwarder logs the size of a POST or PUT body, not its contents. To log the caller's body for one rule, add `"logging": { "body": true }` to it. The body is logged at `Debug` level, without masking, on the first attempt and on every retry. The caller controls the body, so it can hold data you do not expect. A rule's fixed `content` is never logged.
 - If you need multiple backend targets or complex routing, consider using a dedicated reverse proxy (nginx, Traefik) or an API gateway.
 
 ## How I use this application

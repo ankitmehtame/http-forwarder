@@ -1,3 +1,4 @@
+using System.Text;
 using http_forwarder_app.Core;
 using http_forwarder_app.Models;
 using http_forwarder_app.Utils;
@@ -56,11 +57,16 @@ public class ForwardingService : IForwardingService
             return NoMatchingRuleResult.Instance;
         }
         var body = requestContent;
-        _logger.LogDebug("{method} called with event {eventName}, body {body} and headers {headers}",
+        _logger.LogDebug("{method} called with event {eventName}, body bytes {bodyBytes} and headers {headers}",
             method,
             eventName,
-            body?.TrimEnd(),
+            Encoding.UTF8.GetByteCount(body ?? string.Empty),
             RulesReader.Configuration.CreatePrettyDictionary(requestHeaders));
+        // Log only the caller's body here. A rule's fixed content can hold secrets.
+        if (fwdRule.Logging.Body)
+        {
+            _logger.LogDebug("{method} body for event {eventName}: {body}", method, eventName, body?.TrimEnd());
+        }
         if (string.IsNullOrEmpty(body) && fwdRule.HasContent)
         {
             _logger.LogWarning($"Body can't be null");
