@@ -194,7 +194,8 @@ Success/Failure: If a retry attempt is successful, the request is removed from t
 
 ## Notes and troubleshooting
 - Ensure the container/network can reach the private target (firewalls, VPNs, and Docker network settings can block access).
-- Use logs to diagnose header transformations or backend errors.
+- Use logs to diagnose header transformations or backend errors. Each forward logs its event, method, target scheme and host, status code and duration.
+- The forwarder does not log the path, query or user info of a `targetUrl`, because these can hold secrets. Check `rules.json` for the full URL. There is one exception. If a rule targets this app's own forward route, such as `/forward/{eventName}`, that event name is logged like any other, so do not put a secret there. The built-in `HttpClient` logs are removed, so a `System.Net.Http` log level has no effect on forwarding.
 - If you need multiple backend targets or complex routing, consider using a dedicated reverse proxy (nginx, Traefik) or an API gateway.
 
 ## How I use this application

@@ -1,3 +1,5 @@
+using http_forwarder_app.Core;
+
 namespace http_forwarder_app
 {
     public static class ResponseUtils
@@ -19,23 +21,31 @@ namespace http_forwarder_app
             }
 
             response.StatusCode = (int)callResponseMessage.StatusCode;
-            foreach (var header in callResponseMessage.Headers)
+            foreach (var header in callResponseMessage.Headers.Concat(callResponseMessage.Content.Headers))
             {
-                response.Headers[header.Key] = header.Value.ToArray();
-            }
-
-            foreach (var header in callResponseMessage.Content.Headers)
-            {
-                response.Headers[header.Key] = header.Value.ToArray();
+                try
+                {
+                    response.Headers[header.Key] = header.Value.ToArray();
+                }
+                catch (Exception ex)
+                {
+                    // The web server quotes an invalid Content-Length value in its exception, so name the header only.
+                    throw new InvalidOperationException($"Cannot forward response header {header.Key} from {OutboundError.GetOrigin(callResponseMessage)}: {OutboundError.Describe(ex)}");
+                }
             }
 
             // SendAsync removes chunking from the response. This removes the header so it doesn't expect a chunked response.
             response.Headers.Remove("transfer-encoding");
             response.Headers.Remove("Set-Cookie");
 
-            using (var responseStream = await callResponseMessage.Content.ReadAsStreamAsync())
+            try
             {
+                using var responseStream = await callResponseMessage.Content.ReadAsStreamAsync();
                 await responseStream.CopyToAsync(response.Body, StreamCopyBufferSize, cancellationToken);
+            }
+            catch (Exception ex) when (OutboundError.IsResponseReadError(ex))
+            {
+                throw OutboundError.Sanitize(ex, callResponseMessage);
             }
         }
     }

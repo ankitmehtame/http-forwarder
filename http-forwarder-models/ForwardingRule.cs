@@ -89,6 +89,7 @@ public record class ForwardingRule
         __PrettyTags ??= "[" + string.Join(", ", Tags.Order(StringComparer.OrdinalIgnoreCase)) + "]";
         var builder = new StringBuilder();
         PrintMembers(builder);
+        builder.Replace($", {nameof(TargetUrl)} = {TargetUrl}, {nameof(HasContent)} = ", $", {nameof(TargetUrl)} = {UrlRedactor.ToOrigin(TargetUrl)}, {nameof(HasContent)} = ");
         builder.Replace($", {nameof(Headers)} = System.Collections.Generic.Dictionary`2[System.String,System.String]", string.Empty);
         builder.Replace($", {nameof(Headers)} = System.Collections.Immutable.ImmutableDictionary`2[System.String,System.String]", string.Empty);
         builder.Replace($", {nameof(__PrettyHeaders)} = ", $", {nameof(Headers)} = ");
@@ -165,6 +166,9 @@ public record class ForwardingRuleDto(string Method,
     { }
 
     public ForwardingRuleDto() : this(string.Empty, string.Empty, string.Empty) { }
+
+    public override string ToString() =>
+        $"{nameof(Method)} = {Method}, {nameof(Event)} = {Event}, {nameof(TargetUrl)} = {UrlRedactor.ToOrigin(TargetUrl)}";
 }
 
 public sealed record ForwardingRuleMcp(string ToolName, string Description);

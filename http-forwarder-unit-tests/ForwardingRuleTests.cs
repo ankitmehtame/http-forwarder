@@ -22,6 +22,17 @@ public class ForwardingRuleTests : IDisposable
         GC.SuppressFinalize(this);
     }
 
+    [Theory]
+    [InlineData("https://user:secret@example.com/secret?key=secret", "https://example.com")]
+    [InlineData("/api/webhook/secret", UrlRedactor.Redacted)]
+    public void ToString_RedactsTargetUrl(string url, string expected)
+    {
+        var text = new ForwardingRule("GET", "test", url).ToString();
+
+        text.ShouldContain($"TargetUrl = {expected}, HasContent");
+        text.ShouldNotContain("secret");
+    }
+
     [Fact]
     [Repeat(10)]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "xUnit1005:Fact methods should not have test data", Justification = "Special use-case for repeating a test")]

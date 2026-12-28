@@ -33,7 +33,10 @@ builder.Services.AddMcpServer(options =>
     .WithListToolsHandler((ctx, _) => ValueTask.FromResult(ForwardingMcpTools.ListTools(ctx.Services!.GetRequiredService<AppState>())))
     .WithCallToolHandler(ForwardingMcpTools.CallToolAsync);
 var outboundHttpTimeout = builder.Configuration.GetOutboundHttpTimeout();
-builder.Services.ConfigureHttpClientDefaults(httpClientBuilder => httpClientBuilder.ConfigureHttpClient(client => client.Timeout = outboundHttpTimeout));
+// The built-in HttpClient loggers write the full request path, which can hold secrets. RestClient logs each outcome instead.
+builder.Services.ConfigureHttpClientDefaults(httpClientBuilder => httpClientBuilder
+    .ConfigureHttpClient(client => client.Timeout = outboundHttpTimeout)
+    .RemoveAllLoggers());
 builder.Services.AddHttpClient(Constants.HTTP_CLIENT_IGNORE_SSL_ERROR).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
 {
     ClientCertificateOptions = ClientCertificateOption.Manual,

@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using http_forwarder_app.Models;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using http_forwarder_app.Utils;
@@ -20,6 +22,27 @@ public class RestClient(IHttpClientFactory httpClientFactory, ILogger<RestClient
 
     private async Task<HttpResponseMessage> Send(string eventName, string targetUrl, HttpMethod method, string? content, IDictionary<string, string> headers, bool ignoreSslError)
     {
+        var origin = UrlRedactor.ToOrigin(targetUrl);
+        var startTime = Stopwatch.GetTimestamp();
+        try
+        {
+            var response = await SendRequest(eventName, targetUrl, origin, method, content, headers, ignoreSslError);
+            logger.Log(response.IsSuccessStatusCode ? LogLevel.Information : LogLevel.Warning,
+                "Forwarded event {eventName}: {method} {origin} returned {statusCode} in {elapsedMs}ms",
+                eventName, method, origin, (int)response.StatusCode, (long)Stopwatch.GetElapsedTime(startTime).TotalMilliseconds);
+            return response;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning("Forwarding event {eventName} failed: {method} {origin} after {elapsedMs}ms - {error}",
+                eventName, method, origin, (long)Stopwatch.GetElapsedTime(startTime).TotalMilliseconds, OutboundError.Describe(ex));
+            // Callers and the web server log what is thrown here.
+            throw OutboundError.Sanitize(ex, origin);
+        }
+    }
+
+    private async Task<HttpResponseMessage> SendRequest(string eventName, string targetUrl, string origin, HttpMethod method, string? content, IDictionary<string, string> headers, bool ignoreSslError)
+    {
         var client = httpClientFactory.CreateClient(ignoreSslError ? Constants.HTTP_CLIENT_IGNORE_SSL_ERROR : eventName);
         using var request = new HttpRequestMessage(method, targetUrl);
         if (method == HttpMethod.Post || method == HttpMethod.Put)
@@ -33,7 +56,7 @@ public class RestClient(IHttpClientFactory httpClientFactory, ILogger<RestClient
             if (!request.Headers.TryAddWithoutValidation(header.Key, header.Value))
                 request.Content?.Headers.TryAddWithoutValidation(header.Key, header.Value);
         }
-        logger.LogDebug("Calling {method} {url} with headers {headers}", method, targetUrl, configuration.CreatePrettyDictionary(headers));
+        logger.LogDebug("Calling {method} {origin} for event {eventName} with headers {headers}", method, origin, eventName, configuration.CreatePrettyDictionary(headers));
         return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
     }
 }

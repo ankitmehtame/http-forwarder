@@ -18,7 +18,7 @@ public static class JsonUtils
         }
         catch (Exception ex)
         {
-            throw new Exception(string.Format(CultureInfo.InvariantCulture, "Unable to deserialize json for type {0} - {1}", typeof(T).FullName, json), ex);
+            throw CreateDeserializeException(typeof(T).FullName, ex);
         }
     }
 
@@ -30,8 +30,18 @@ public static class JsonUtils
         }
         catch (Exception ex)
         {
-            throw new Exception(string.Format(CultureInfo.InvariantCulture, "Unable to deserialize json for type {0} - {1}", type.Name, json), ex);
+            throw CreateDeserializeException(type.Name, ex);
         }
+    }
+
+    // The JSON can hold secrets, and JsonException messages can quote parts of it.
+    // Report only the position, and do not attach the original exception.
+    private static Exception CreateDeserializeException(string? typeName, Exception ex)
+    {
+        var reason = ex is JsonException { LineNumber: { } line, BytePositionInLine: { } position }
+            ? string.Create(CultureInfo.InvariantCulture, $"invalid syntax or value at line {line + 1}, byte {position + 1}")
+            : ex.GetType().Name;
+        return new Exception($"Unable to deserialize json for type {typeName} - {reason}");
     }
 
     public static string Serialize<T>(T item, bool indent)

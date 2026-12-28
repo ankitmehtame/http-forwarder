@@ -96,10 +96,6 @@ public class ForwardingService : IForwardingService
             eventName,
             RulesReader.Configuration.CreatePrettyDictionary(requestHeaders));
         _logger.LogDebug("Found {rulesCount} rules", AppState.Rules.Length);
-        if (AppState.Rules.Length > 0)
-        {
-            _logger.LogDebug("First rule - Event: {firstEventName}, Method: {firstMethod}, TargetUrl: {firstTargetUrl}", AppState.Rules[0].Event, AppState.Rules[0].Method, AppState.Rules[0].TargetUrl);
-        }
         var fwdRule = RulesReader.Find(method, eventName);
         if (fwdRule == null)
         {

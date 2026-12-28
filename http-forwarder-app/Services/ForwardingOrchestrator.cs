@@ -60,7 +60,12 @@ public sealed class ForwardingOrchestrator(
                             error = System.Text.Encoding.UTF8.GetString(bytes, 0, count);
                         }
                     }
-                    catch { response.Response.Dispose(); throw; }
+                    catch (Exception ex)
+                    {
+                        response.Response.Dispose();
+                        if (OutboundError.IsResponseReadError(ex)) throw OutboundError.Sanitize(ex, response.Response);
+                        throw;
+                    }
                     var now = clock.UtcNow;
                     var failedRequest = new FailedRequest(
                         Id: Guid.NewGuid(), Rule: response.Rule.ToMinimal(), RequestHostUrl: requestBaseUrl ?? string.Empty,

@@ -23,6 +23,7 @@
 - Forwarding rules are loaded from `conf/rules.json`; only rules whose `tags` contain `LOCATION_TAG` are processed locally, and non-matching rules are treated as remote publish candidates.
 - Relative rule `targetUrl` values are resolved against the incoming request host, which acceptance tests use to loop back into the in-memory test server.
 - Failed 5xx forwards with `retry.allow=true` are persisted under `storage/` or `STORAGE_DIR_PATH`; tests may delete `storage.json` before retry assertions.
+- Never log a `targetUrl` path, query or user info. Use `UrlRedactor.ToOrigin`. Outbound exceptions can quote the URL, so log `OutboundError.Describe(ex)` and rethrow `OutboundError.Sanitize(...)`. This applies to response body reads too; `ForwardingMcpTools` drops the exception instead, so do not log it there as is.
 - `.vscode/launch.json` is stale (`netcoreapp3.1` path); prefer `dotnet run --project http-forwarder-app/http-forwarder-app.csproj` or the test commands above.
 
 ## Tests
