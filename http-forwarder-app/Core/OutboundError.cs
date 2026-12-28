@@ -47,5 +47,8 @@ public static class OutboundError
     public static bool IsResponseReadError(Exception exception) => exception is HttpRequestException or HttpIOException or OperationCanceledException;
 
     public static Exception Sanitize(Exception exception, HttpResponseMessage response) =>
-        Sanitize(exception, UrlRedactor.ToOrigin(response.RequestMessage?.RequestUri?.ToString()));
+        Sanitize(exception, GetOrigin(response));
+
+    public static string GetOrigin(HttpResponseMessage response) =>
+        UrlRedactor.ToOrigin(response.RequestMessage?.RequestUri?.ToString());
 }

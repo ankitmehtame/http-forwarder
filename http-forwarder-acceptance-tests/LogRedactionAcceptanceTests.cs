@@ -101,9 +101,10 @@ public class LogRedactionAcceptanceTests
     }
 
     [Theory]
-    [InlineData("{0}\r\n\r\n")]
-    [InlineData("HTTP/1.1 200 OK\r\nContent-Length: {0}\r\n\r\n")]
-    public async Task WebServerErrorLogDoesNotExposeTheUrl(string responseFormat)
+    [InlineData("{0}\r\n\r\n", "Request to {0} failed: HttpRequestException (InvalidResponse)")]
+    [InlineData("HTTP/1.1 200 OK\r\nContent-Length: {0}\r\n\r\n", "Cannot forward response header Content-Length from {0}: InvalidOperationException")]
+    [InlineData("HTTP/1.1 200 OK\r\nX-File: caf\u00e9 {0}\r\nContent-Length: 0\r\n\r\n", "Cannot forward response header X-File from {0}: InvalidOperationException")]
+    public async Task WebServerErrorLogDoesNotExposeTheUrl(string responseFormat, string expectedError)
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -117,7 +118,7 @@ public class LogRedactionAcceptanceTests
 
         (await serve).ShouldContain("/path-secret/send?key=query-secret");
         response.StatusCode.ShouldBe(HttpStatusCode.InternalServerError);
-        logs.Entries.ShouldContain(entry => entry.StartsWith("Microsoft.AspNetCore.Server.Kestrel") && entry.Contains($"Request to http://{listener.LocalEndpoint} failed"));
+        logs.Entries.ShouldContain(entry => entry.StartsWith("Microsoft.AspNetCore.Server.Kestrel") && entry.Contains(string.Format(expectedError, $"http://{listener.LocalEndpoint}")));
         ShouldNotContainSecrets(logs);
     }
 
@@ -144,7 +145,7 @@ public class LogRedactionAcceptanceTests
         var buffer = new byte[8192];
         var count = await stream.ReadAsync(buffer);
         var requestLine = System.Text.Encoding.ASCII.GetString(buffer, 0, count).Split("\r\n")[0];
-        await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes(string.Format(responseFormat, requestLine)));
+        await stream.WriteAsync(System.Text.Encoding.Latin1.GetBytes(string.Format(responseFormat, requestLine)));
         return requestLine;
     }
 
