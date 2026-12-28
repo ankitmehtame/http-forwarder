@@ -11,7 +11,7 @@ public record class ForwardingRule
 {
     public const string IgnoreAllRequestHeaders = "*";
 
-    public ForwardingRule(string method, string @event, string targetUrl, bool hasContent, string? content, bool ignoreSslError, ImmutableDictionary<string, string> headers, ImmutableHashSet<string> ignoredRequestHeaders, ImmutableHashSet<string> tags, RuleRetry retry, ForwardingRuleMcp? mcp = null, JsonElement? bodySchema = null)
+    public ForwardingRule(string method, string @event, string targetUrl, bool hasContent, string? content, bool ignoreSslError, ImmutableDictionary<string, string> headers, ImmutableHashSet<string> ignoredRequestHeaders, ImmutableHashSet<string> tags, RuleRetry retry, ForwardingRuleMcp? mcp = null, JsonElement? bodySchema = null, RuleLogging? logging = null)
     {
         Method = method;
         Event = @event;
@@ -25,6 +25,7 @@ public record class ForwardingRule
         Retry = retry;
         Mcp = mcp;
         BodySchema = bodySchema;
+        Logging = logging ?? RuleLogging.Default;
     }
 
     public ForwardingRule(string method, string @event, string targetUrl) : this(method, @event, targetUrl, true, null, false, ImmutableDictionary<string, string>.Empty, ImmutableHashSet<string>.Empty, ImmutableHashSet<string>.Empty, RuleRetry.DisabledDefault)
@@ -42,7 +43,8 @@ public record class ForwardingRule
         dto.Tags ?? ImmutableHashSet<string>.Empty,
         dto.Retry ?? RuleRetry.DisabledDefault,
         dto.Mcp,
-        dto.BodySchema)
+        dto.BodySchema,
+        dto.Logging)
     { }
 
 
@@ -82,13 +84,15 @@ public record class ForwardingRule
 
     public JsonElement? BodySchema { get; init; }
 
+    public RuleLogging Logging { get; init; }
+
     public override string ToString()
     {
         __PrettyHeaders ??= new(Headers);
         __PrettyIgnoredRequestHeaders ??= "[" + string.Join(", ", IgnoredRequestHeaders.Order(StringComparer.OrdinalIgnoreCase)) + "]";
         __PrettyTags ??= "[" + string.Join(", ", Tags.Order(StringComparer.OrdinalIgnoreCase)) + "]";
         var builder = new StringBuilder();
-        PrintMembers(builder);
+        (this with { Content = string.IsNullOrEmpty(Content) ? Content : "***" }).PrintMembers(builder);
         builder.Replace($", {nameof(TargetUrl)} = {TargetUrl}, {nameof(HasContent)} = ", $", {nameof(TargetUrl)} = {UrlRedactor.ToOrigin(TargetUrl)}, {nameof(HasContent)} = ");
         builder.Replace($", {nameof(Headers)} = System.Collections.Generic.Dictionary`2[System.String,System.String]", string.Empty);
         builder.Replace($", {nameof(Headers)} = System.Collections.Immutable.ImmutableDictionary`2[System.String,System.String]", string.Empty);
@@ -141,7 +145,8 @@ public record class ForwardingRuleDto(string Method,
     ImmutableHashSet<string>? Tags = null,
     RuleRetry? Retry = null,
     ForwardingRuleMcp? Mcp = null,
-    JsonElement? BodySchema = null)
+    JsonElement? BodySchema = null,
+    RuleLogging? Logging = null)
 {
     public ForwardingRule ToForwardingRule()
     {
@@ -161,7 +166,8 @@ public record class ForwardingRuleDto(string Method,
             Tags: rule.Tags,
             Retry: rule.Retry,
             Mcp: rule.Mcp,
-            BodySchema: rule.BodySchema
+            BodySchema: rule.BodySchema,
+            Logging: rule.Logging
         )
     { }
 

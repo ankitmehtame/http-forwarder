@@ -63,13 +63,15 @@ public class CloudMessageHandler
                     eventName: eventName,
                     requestHostUrl: null,
                     requestContent: forwardingRequest.Content ?? string.Empty,
-                    requestHeaders: forwardingRequest.RequestHeaders),
+                    requestHeaders: forwardingRequest.RequestHeaders,
+                    isCallerBody: forwardingRequest.IsCallerBody),
                 forwardingRequest: forwardingRequest),
             "PUT" => ProcessResult(
                 processTask: _forwardingService.ProcessPutEvent(
                     eventName: eventName,
                     requestHostUrl: null, forwardingRequest.Content ?? string.Empty,
-                    requestHeaders: forwardingRequest.RequestHeaders),
+                    requestHeaders: forwardingRequest.RequestHeaders,
+                    isCallerBody: forwardingRequest.IsCallerBody),
                 forwardingRequest: forwardingRequest),
             _ => HandleUnsupportedRequestMethod(requestMethod)
         };

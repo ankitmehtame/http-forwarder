@@ -113,6 +113,22 @@ public class SerializerTests
         }
     }
 
+    [Theory]
+    [InlineData("", false)]
+    [InlineData(""","logging":null""", false)]
+    [InlineData(""","logging":{}""", false)]
+    [InlineData(""","logging":{"body":false}""", false)]
+    [InlineData(""","logging":{"body":true}""", true)]
+    public void BodyLoggingIsOffUnlessTheRuleEnablesIt(string loggingJson, bool expected)
+    {
+        var json = "{\"method\":\"POST\",\"event\":\"test\",\"targetUrl\":\"http://example.com\"" + loggingJson + "}";
+
+        var rule = JsonUtils.Deserialize<ForwardingRuleDto>(json)!.ToForwardingRule();
+
+        rule.Logging.Body.ShouldBe(expected);
+        rule.ToDto().ToForwardingRule().Logging.Body.ShouldBe(expected);
+    }
+
     [Fact]
     public void SerializesWithContentCorrectly()
     {
@@ -200,6 +216,19 @@ public class SerializerTests
                 .Add("Accept", "*/*")
                 .Add("Accept-Encoding", "gzip, deflate, br")
         ));
+    }
+
+    [Fact]
+    public void IsCallerBodyIsSerializedAndDefaultsToFalse()
+    {
+        // Data from versions without the field must not count as a caller's body.
+        JsonUtils.Deserialize<ForwardingRequest>("""{"method":"POST","event":"test","content":"x"}""")!.IsCallerBody.ShouldBeFalse();
+        var stored = JsonUtils.Deserialize<FailedRequest>("""{"requestBody":"x"}""")!;
+        stored.IsCallerBody.ShouldBeFalse();
+
+        var request = new ForwardingRequest("POST", "test", "x") { IsCallerBody = true };
+        JsonUtils.Deserialize<ForwardingRequest>(JsonUtils.Serialize(request, false))!.IsCallerBody.ShouldBeTrue();
+        JsonUtils.Deserialize<FailedRequest>(JsonUtils.Serialize(stored with { IsCallerBody = true }, false))!.IsCallerBody.ShouldBeTrue();
     }
 
     [Fact]

@@ -12,12 +12,14 @@ public interface IForwardingService
         string eventName,
         string? requestHostUrl,
         string requestContent,
-        IDictionary<string, string> requestHeaders);
+        IDictionary<string, string> requestHeaders,
+        bool isCallerBody);
     Task<OneOf<HttpResponseRuleResult, NoMatchingRuleResult, NoBodyRuleResult, RemoteRuleFoundResult>> ProcessPutEvent(
         string eventName,
         string? requestHostUrl,
         string requestContent,
-        IDictionary<string, string> requestHeaders);
+        IDictionary<string, string> requestHeaders,
+        bool isCallerBody);
     Task<OneOf<HttpResponseRuleResult, NoMatchingRuleResult, RemoteRuleFoundResult>> ProcessDeleteEvent(
         string eventName,
         string? requestHostUrl,

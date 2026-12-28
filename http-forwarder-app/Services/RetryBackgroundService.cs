@@ -108,12 +108,12 @@ public class RetryBackgroundService : BackgroundService
         switch (request.Rule.Method.ToUpperInvariant())
         {
             case "PUT":
-                return await _forwardingService.ProcessPutEvent(request.Rule.Event, request.RequestHostUrl, request.RequestBody, request.RequestHeaders);
+                return await _forwardingService.ProcessPutEvent(request.Rule.Event, request.RequestHostUrl, request.RequestBody, request.RequestHeaders, request.IsCallerBody);
             case "DELETE":
                 return (await _forwardingService.ProcessDeleteEvent(request.Rule.Event, request.RequestHostUrl, request.RequestHeaders))
                     .Match<OneOf<HttpResponseRuleResult, NoMatchingRuleResult, NoBodyRuleResult, RemoteRuleFoundResult>>(response => response, noRule => noRule, remote => remote);
             case "POST":
-                return await _forwardingService.ProcessPostEvent(request.Rule.Event, request.RequestHostUrl, request.RequestBody, request.RequestHeaders);
+                return await _forwardingService.ProcessPostEvent(request.Rule.Event, request.RequestHostUrl, request.RequestBody, request.RequestHeaders, request.IsCallerBody);
             default:
                 _logger.LogWarning("Stored request {requestId} has unsupported method {method}", request.Id, request.Rule.Method);
                 return NoMatchingRuleResult.Instance;

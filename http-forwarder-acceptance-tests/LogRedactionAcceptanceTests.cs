@@ -176,8 +176,9 @@ public class LogRedactionAcceptanceTests
         return await client.SendAsync(request);
     }
 
+    // Case-sensitive, because the logged list of masked headers has names that end in "-Secret".
     private static void ShouldNotContainSecrets(LogCapturingProvider logs) =>
-        logs.Entries.Where(entry => entry.Contains("-secret", StringComparison.OrdinalIgnoreCase)).ShouldBeEmpty();
+        logs.Entries.Where(entry => entry.Contains("-secret", StringComparison.Ordinal)).ShouldBeEmpty();
 
     private sealed class StubBackend(Func<HttpResponseMessage> respond) : HttpMessageHandler
     {

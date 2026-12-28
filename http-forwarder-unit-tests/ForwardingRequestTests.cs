@@ -104,6 +104,20 @@ public class ForwardingRequestTests : IDisposable
         var result = request.ToString();
 
         // Assert
-        result.ShouldBe("Method = GET, Event = test-event, Content = content, RequestHeaders = [{Content-Type=application/json}, {X-Test=true}]");
+        result.ShouldBe("Method = GET, Event = test-event, Content = ***, RequestHeaders = [{Content-Type=application/json}, {X-Test=true}], IsCallerBody = False");
+        request.Content.ShouldBe("content");
+    }
+
+    [Fact]
+    public void FailedRequest_ToString_HidesRequestData()
+    {
+        var time = DateTimeOffset.UnixEpoch;
+        var request = new FailedRequest(Guid.Empty, new ForwardingRule("POST", "test-event", "http://example.com").ToMinimal(), "http://localhost", "body-secret",
+            ImmutableSortedDictionary<string, string>.Empty.Add("Authorization", "token-secret"), time, time, 1, time, "error-secret");
+
+        var result = request.ToString();
+
+        result.ShouldContain("Event = test-event");
+        result.ShouldNotContain("-secret");
     }
 }

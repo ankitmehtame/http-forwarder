@@ -70,7 +70,7 @@ public class RetryBackgroundServiceTests
             request.Rule.Event,
             It.IsAny<string>(),
             request.RequestBody,
-            request.RequestHeaders))
+            request.RequestHeaders, request.IsCallerBody))
             .ReturnsAsync(successResult);
 
         // Act
@@ -99,7 +99,7 @@ public class RetryBackgroundServiceTests
             request.Rule.Event,
             It.IsAny<string>(),
             request.RequestBody,
-            request.RequestHeaders))
+            request.RequestHeaders, request.IsCallerBody))
             .ReturnsAsync(failureResult);
 
         // Act
@@ -132,7 +132,7 @@ public class RetryBackgroundServiceTests
             request.Rule.Event,
             It.IsAny<string>(),
             request.RequestBody,
-            request.RequestHeaders))
+            request.RequestHeaders, request.IsCallerBody))
             .ReturnsAsync(failureResult);
 
         // Act
@@ -165,7 +165,7 @@ public class RetryBackgroundServiceTests
         _storageMock.Verify(x => x.Remove(It.IsAny<Guid>()), Times.Never);
         _storageMock.Verify(x => x.Store(It.IsAny<FailedRequest>()), Times.Never);
         _delayServiceMock.Verify(d => d.DelayAsync(TimeSpan.FromHours(1), It.IsAny<CancellationToken>()), Times.Once);
-        _forwardingServiceMock.Verify(f => f.ProcessPostEvent(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<ImmutableDictionary<string, string>>()), Times.Never);
+        _forwardingServiceMock.Verify(f => f.ProcessPostEvent(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<ImmutableDictionary<string, string>>(), It.IsAny<bool>()), Times.Never);
     }
 
     [Fact]
@@ -179,7 +179,7 @@ public class RetryBackgroundServiceTests
         _storageMock.Setup(s => s.StorageHash).Returns(1);
 
         var successResult = new HttpResponseRuleResult(new(System.Net.HttpStatusCode.OK), rule);
-        _forwardingServiceMock.Setup(f => f.ProcessPostEvent(request.Rule.Event, request.RequestHostUrl, request.RequestBody, request.RequestHeaders))
+        _forwardingServiceMock.Setup(f => f.ProcessPostEvent(request.Rule.Event, request.RequestHostUrl, request.RequestBody, request.RequestHeaders, request.IsCallerBody))
             .ReturnsAsync(successResult);
 
         _delayServiceMock.Setup(d => d.DelayAsync(It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
@@ -191,7 +191,7 @@ public class RetryBackgroundServiceTests
 
         // Assert
         _storageMock.Verify(s => s.GetRequestsDue(It.IsAny<DateTimeOffset>()), Times.Once);
-        _forwardingServiceMock.Verify(f => f.ProcessPostEvent(request.Rule.Event, request.RequestHostUrl, request.RequestBody, request.RequestHeaders), Times.Once);
+        _forwardingServiceMock.Verify(f => f.ProcessPostEvent(request.Rule.Event, request.RequestHostUrl, request.RequestBody, request.RequestHeaders, request.IsCallerBody), Times.Once);
         _storageMock.Verify(s => s.Remove(request.Id), Times.Once);
         _delayServiceMock.Verify(d => d.DelayAsync(TimeSpan.FromHours(1), It.IsAny<CancellationToken>()), Times.Once);
     }
@@ -299,7 +299,7 @@ public class RetryBackgroundServiceTests
         await _service.ProcessPendingAsync(_startTime.AddSeconds(1), CancellationToken.None);
 
         _forwardingServiceMock.Verify(x => x.ProcessDeleteEvent(request.Rule.Event, request.RequestHostUrl, request.RequestHeaders), Times.Once);
-        _forwardingServiceMock.Verify(x => x.ProcessPostEvent(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IDictionary<string, string>>()), Times.Never);
+        _forwardingServiceMock.Verify(x => x.ProcessPostEvent(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IDictionary<string, string>>(), It.IsAny<bool>()), Times.Never);
         _storageMock.Verify(x => x.Remove(request.Id), Times.Once);
         await Shouldly.Should.ThrowAsync<ObjectDisposedException>(() => response.Content.ReadAsStringAsync());
     }
@@ -310,13 +310,13 @@ public class RetryBackgroundServiceTests
         var rule = CreateRule() with { Method = "PUT" };
         var request = CreateTestRequest(rule);
         _storageMock.Setup(x => x.GetRequestsDue(It.IsAny<DateTimeOffset>())).Returns([request]);
-        _forwardingServiceMock.Setup(x => x.ProcessPutEvent(request.Rule.Event, request.RequestHostUrl, request.RequestBody, request.RequestHeaders))
+        _forwardingServiceMock.Setup(x => x.ProcessPutEvent(request.Rule.Event, request.RequestHostUrl, request.RequestBody, request.RequestHeaders, request.IsCallerBody))
             .ReturnsAsync(new HttpResponseRuleResult(new HttpResponseMessage(System.Net.HttpStatusCode.InternalServerError), rule));
 
         await _service.ProcessPendingAsync(_startTime.AddSeconds(1), CancellationToken.None);
 
-        _forwardingServiceMock.Verify(x => x.ProcessPutEvent(request.Rule.Event, request.RequestHostUrl, request.RequestBody, request.RequestHeaders), Times.Once);
-        _forwardingServiceMock.Verify(x => x.ProcessPostEvent(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IDictionary<string, string>>()), Times.Never);
+        _forwardingServiceMock.Verify(x => x.ProcessPutEvent(request.Rule.Event, request.RequestHostUrl, request.RequestBody, request.RequestHeaders, request.IsCallerBody), Times.Once);
+        _forwardingServiceMock.Verify(x => x.ProcessPostEvent(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IDictionary<string, string>>(), It.IsAny<bool>()), Times.Never);
         _storageMock.Verify(x => x.Store(It.Is<FailedRequest>(r => r.Id == request.Id && r.AttemptCount == request.AttemptCount + 1)), Times.Once);
     }
 
@@ -335,7 +335,7 @@ public class RetryBackgroundServiceTests
             request.Rule.Event,
             It.IsAny<string>(),
             request.RequestBody,
-            request.RequestHeaders))
+            request.RequestHeaders, request.IsCallerBody))
             .ReturnsAsync(noRuleResult);
 
         // Act
@@ -362,7 +362,7 @@ public class RetryBackgroundServiceTests
             request.Rule.Event,
             It.IsAny<string>(),
             request.RequestBody,
-            request.RequestHeaders))
+            request.RequestHeaders, request.IsCallerBody))
             .ReturnsAsync(noBodyResult);
 
         // Act
@@ -389,7 +389,7 @@ public class RetryBackgroundServiceTests
             request.Rule.Event,
             It.IsAny<string>(),
             request.RequestBody,
-            request.RequestHeaders))
+            request.RequestHeaders, request.IsCallerBody))
             .ReturnsAsync(remoteRuleResult);
 
         // Act

@@ -19,7 +19,7 @@ public sealed class ForwardingOrchestrator(
     ILogger<ForwardingOrchestrator> logger)
 {
     public async Task<ForwardingOutcome> ForwardAsync(string method, string eventName, string? body,
-        IDictionary<string, string> headers, string? requestBaseUrl, CancellationToken cancellationToken = default, int? maxRetryErrorBytes = null)
+        IDictionary<string, string> headers, string? requestBaseUrl, bool isCallerBody, CancellationToken cancellationToken = default, int? maxRetryErrorBytes = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var normalizedMethod = method.ToUpperInvariant();
@@ -29,8 +29,8 @@ public sealed class ForwardingOrchestrator(
             case "GET":
                 result = (await forwardingService.ProcessGetEvent(eventName, requestBaseUrl, headers)).Match<OneOf<HttpResponseRuleResult, NoMatchingRuleResult, NoBodyRuleResult, RemoteRuleFoundResult>>(r => r, n => n, remote => remote);
                 break;
-            case "POST": result = await forwardingService.ProcessPostEvent(eventName, requestBaseUrl, body ?? string.Empty, headers); break;
-            case "PUT": result = await forwardingService.ProcessPutEvent(eventName, requestBaseUrl, body ?? string.Empty, headers); break;
+            case "POST": result = await forwardingService.ProcessPostEvent(eventName, requestBaseUrl, body ?? string.Empty, headers, isCallerBody); break;
+            case "PUT": result = await forwardingService.ProcessPutEvent(eventName, requestBaseUrl, body ?? string.Empty, headers, isCallerBody); break;
             case "DELETE":
                 result = (await forwardingService.ProcessDeleteEvent(eventName, requestBaseUrl, headers)).Match<OneOf<HttpResponseRuleResult, NoMatchingRuleResult, NoBodyRuleResult, RemoteRuleFoundResult>>(r => r, n => n, remote => remote);
                 break;
@@ -70,7 +70,7 @@ public sealed class ForwardingOrchestrator(
                     var failedRequest = new FailedRequest(
                         Id: Guid.NewGuid(), Rule: response.Rule.ToMinimal(), RequestHostUrl: requestBaseUrl ?? string.Empty,
                         RequestBody: body ?? string.Empty, RequestHeaders: headers.ToImmutableSortedDictionary(StringComparer.OrdinalIgnoreCase),
-                        FirstAttempt: now, LastAttempt: now, AttemptCount: 1, NextAttempt: now.Add(Constants.RetryIntervalMin), LastError: error);
+                        FirstAttempt: now, LastAttempt: now, AttemptCount: 1, NextAttempt: now.Add(Constants.RetryIntervalMin), LastError: error, IsCallerBody: isCallerBody);
                     try { storage.Store(failedRequest); }
                     finally { response.Response.Dispose(); }
                     logger.LogInformation("Stored failed request {requestId} with event {eventName} for retry at {attemptTime}", failedRequest.Id, response.Rule.Event, failedRequest.NextAttempt);
@@ -91,7 +91,7 @@ public sealed class ForwardingOrchestrator(
                     logger.LogWarning("Cannot publish remote rule {remoteRule} for event {eventName} because publishing is disabled", remote.RemoteRule.ToMinimal(), eventName);
                     return new ForwardingOutcome(ForwardingOutcomeKind.RemoteRule, new HttpResponseMessage(System.Net.HttpStatusCode.NotAcceptable) { Content = new StringContent("Request can not be processed by this system") }, remoteRule: remote.RemoteRule);
                 }
-                var publish = await publishingService.Publish(new ForwardingRequest(normalizedMethod, eventName, body ?? string.Empty, headers.ToImmutableSortedDictionary(StringComparer.OrdinalIgnoreCase)), remote.RemoteRule);
+                var publish = await publishingService.Publish(new ForwardingRequest(normalizedMethod, eventName, body ?? string.Empty, headers.ToImmutableSortedDictionary(StringComparer.OrdinalIgnoreCase)) { IsCallerBody = isCallerBody }, remote.RemoteRule);
                 return publish.Match(
                     success => new ForwardingOutcome(ForwardingOutcomeKind.RemoteRule, new HttpResponseMessage(System.Net.HttpStatusCode.Accepted) { Content = new StringContent($"Request will be processed by another system, published successfully with message Id {success.MessageId}") }, messageId: success.MessageId, remoteRule: remote.RemoteRule),
                     failure => new ForwardingOutcome(ForwardingOutcomeKind.RemoteRule, new HttpResponseMessage(System.Net.HttpStatusCode.InternalServerError) { Content = new StringContent($"Request could not be published to be processed by another system - {failure.ErrorMessage}") }, remoteRule: remote.RemoteRule));

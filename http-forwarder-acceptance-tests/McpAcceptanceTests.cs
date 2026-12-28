@@ -241,6 +241,7 @@ public class McpAcceptanceTests
                 response.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
                 response.Headers.Add("X-Public", "visible");
                 response.Headers.Add("X-Secret", "hidden");
+                response.Headers.Add("X-Auth-Token", "hidden");
                 response.Headers.TryAddWithoutValidation("Set-Cookie", "session=private");
                 return new HttpResponseRuleResult(response, rule);
             });
@@ -263,6 +264,7 @@ public class McpAcceptanceTests
         var headers = content.GetProperty("headers");
         headers.GetProperty("X-Public").GetString().ShouldBe("visible");
         headers.TryGetProperty("X-Secret", out _).ShouldBeFalse();
+        headers.TryGetProperty("X-Auth-Token", out _).ShouldBeFalse();
         headers.TryGetProperty("Set-Cookie", out _).ShouldBeFalse();
     }
 
