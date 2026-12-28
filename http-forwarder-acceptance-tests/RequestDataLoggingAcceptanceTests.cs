@@ -141,6 +141,7 @@ public sealed class RequestDataLoggingAcceptanceTests : IDisposable
 
         await CallMcpTool(factory, "fixed_content", []);
         state.Rules = [state.Rules.Single() with { Content = newContent }];
+        ForwardingMcpTools.ValidateRules(state);
         await RunRetry(factory);
 
         _backend.Bodies.ShouldBe([FixedContent, expectedRetryBody]);
@@ -156,7 +157,8 @@ public sealed class RequestDataLoggingAcceptanceTests : IDisposable
         var state = factory.Services.GetRequiredService<AppState>();
 
         using var response = await Send(factory, "POST");
-        state.Rules = [state.Rules.Single() with { Content = null, HasContent = true }];
+        state.Rules = [state.Rules.Single() with { Content = null, HasContent = true, Mcp = null }];
+        ForwardingMcpTools.ValidateRules(state);
         await RunRetry(factory);
 
         _backend.Bodies.ShouldBe([FixedContent, Body]);
@@ -185,6 +187,7 @@ public sealed class RequestDataLoggingAcceptanceTests : IDisposable
         // The rule loses its content on every instance while the message is in flight.
         state.RemoteRules = [];
         state.Rules = [rule with { Content = null }];
+        ForwardingMcpTools.ValidateRules(state);
         var handler = factory.Services.GetRequiredService<CloudMessageHandlerFactory>().CreateHandler(canForwardToTopic: false, cancellationToken: CancellationToken.None);
         (await handler.OnMessage(message, CancellationToken.None)).ShouldBe(SubscriberClient.Reply.Ack);
 
