@@ -21,14 +21,22 @@ namespace http_forwarder_app
             }
 
             response.StatusCode = (int)callResponseMessage.StatusCode;
-            foreach (var header in callResponseMessage.Headers)
+            try
             {
-                response.Headers[header.Key] = header.Value.ToArray();
-            }
+                foreach (var header in callResponseMessage.Headers)
+                {
+                    response.Headers[header.Key] = header.Value.ToArray();
+                }
 
-            foreach (var header in callResponseMessage.Content.Headers)
+                foreach (var header in callResponseMessage.Content.Headers)
+                {
+                    response.Headers[header.Key] = header.Value.ToArray();
+                }
+            }
+            catch (Exception ex)
             {
-                response.Headers[header.Key] = header.Value.ToArray();
+                // The web server quotes an invalid Content-Length value in its exception.
+                throw OutboundError.Sanitize(ex, callResponseMessage);
             }
 
             // SendAsync removes chunking from the response. This removes the header so it doesn't expect a chunked response.

@@ -100,6 +100,43 @@ public class LogRedactionAcceptanceTests
         ShouldNotContainSecrets(logs);
     }
 
+    [Theory]
+    [InlineData("{0}\r\n\r\n")]
+    [InlineData("HTTP/1.1 200 OK\r\nContent-Length: {0}\r\n\r\n")]
+    public async Task WebServerErrorLogDoesNotExposeTheUrl(string responseFormat)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var serve = EchoRequestLine(listener, responseFormat);
+        var logs = new LogCapturingProvider();
+        using var baseFactory = CreateBaseFactory(null);
+        using var factory = Configure(baseFactory, new SocketsHttpHandler(), logs);
+        factory.UseKestrel(0);
+
+        using var response = await Send(factory, "GET", false, $"http://{listener.LocalEndpoint}/path-secret/send?key=query-secret");
+
+        (await serve).ShouldContain("/path-secret/send?key=query-secret");
+        response.StatusCode.ShouldBe(HttpStatusCode.InternalServerError);
+        logs.Entries.ShouldContain(entry => entry.StartsWith("Microsoft.AspNetCore.Server.Kestrel") && entry.Contains($"Request to http://{listener.LocalEndpoint} failed"));
+        ShouldNotContainSecrets(logs);
+    }
+
+    [Fact]
+    public async Task ErrorAtTheTimeoutDoesNotExposeTheUrl()
+    {
+        var logs = new LogCapturingProvider();
+        using var baseFactory = CreateBaseFactory(null);
+        using var factory = Configure(baseFactory, new FailAtTimeoutBackend(), logs, TimeSpan.FromMilliseconds(200));
+        factory.UseKestrel(0);
+
+        using var response = await Send(factory, "GET", false);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.InternalServerError);
+        logs.Entries.ShouldContain(entry => entry.Contains($"Forwarding event {EventName} failed") && entry.Contains("HttpRequestException (InvalidResponse)"));
+        logs.Entries.ShouldContain(entry => entry.StartsWith("Microsoft.AspNetCore.Server.Kestrel") && entry.Contains("TaskCanceledException"));
+        ShouldNotContainSecrets(logs);
+    }
+
     private static async Task<string> EchoRequestLine(TcpListener listener, string responseFormat)
     {
         using var client = await listener.AcceptTcpClientAsync();
@@ -119,12 +156,13 @@ public class LogRedactionAcceptanceTests
             : factory.WithSettings(new Dictionary<string, string?> { ["Logging:LogLevel:System.Net.Http"] = httpLogLevel });
     }
 
-    private static WebApplicationFactory<Program> Configure(CustomWebApplicationFactory<Program> factory, HttpMessageHandler backend, LogCapturingProvider logs) =>
+    private static WebApplicationFactory<Program> Configure(CustomWebApplicationFactory<Program> factory, HttpMessageHandler backend, LogCapturingProvider logs, TimeSpan? timeout = null) =>
         factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
         {
             services.AddSingleton<ILoggerProvider>(logs);
             // Named clients keep their own primary handler, so replace it on both clients that the rule can use.
-            services.AddHttpClient(EventName).ConfigurePrimaryHttpMessageHandler(() => backend);
+            services.AddHttpClient(EventName).ConfigurePrimaryHttpMessageHandler(() => backend)
+                .ConfigureHttpClient(client => client.Timeout = timeout ?? client.Timeout);
             services.AddHttpClient(Constants.HTTP_CLIENT_IGNORE_SSL_ERROR).ConfigurePrimaryHttpMessageHandler(() => backend);
         }));
 
@@ -148,6 +186,16 @@ public class LogRedactionAcceptanceTests
         {
             RequestUrls.Add(request.RequestUri!.ToString());
             return Task.FromResult(respond());
+        }
+    }
+
+    /// <summary>Fails with a raw error once the client has timed out. HttpClient then wraps the error in a cancellation exception.</summary>
+    private sealed class FailAtTimeoutBackend : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken).ContinueWith(_ => { }, TaskScheduler.Default);
+            throw new HttpRequestException(HttpRequestError.InvalidResponse, $"Received an invalid status line: 'GET {request.RequestUri!.PathAndQuery} HTTP/1.1'.");
         }
     }
 }

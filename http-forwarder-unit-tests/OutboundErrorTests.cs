@@ -24,8 +24,22 @@ public class OutboundErrorTests
 
         var sanitized = OutboundError.Sanitize(original, "https://example.com");
 
-        sanitized.HttpRequestError.ShouldBe(HttpRequestError.InvalidResponse);
+        sanitized.ShouldBeOfType<HttpRequestException>().HttpRequestError.ShouldBe(HttpRequestError.InvalidResponse);
         sanitized.InnerException.ShouldBeNull();
         sanitized.ToString().ShouldNotContain("secret");
+    }
+
+    [Fact]
+    public void Sanitize_KeepsCancellationWithoutTheInnerError()
+    {
+        using var source = new CancellationTokenSource();
+        source.Cancel();
+        var original = new OperationCanceledException("canceled", new HttpRequestException(HttpRequestError.InvalidResponse, "GET /secret"), source.Token);
+
+        var sanitized = OutboundError.Sanitize(original, "https://example.com").ShouldBeOfType<TaskCanceledException>();
+
+        sanitized.CancellationToken.ShouldBe(source.Token);
+        sanitized.InnerException.ShouldBeNull();
+        sanitized.Message.ShouldBe("Request to https://example.com was canceled: OperationCanceledException -> HttpRequestException (InvalidResponse)");
     }
 }

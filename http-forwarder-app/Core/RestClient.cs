@@ -36,8 +36,7 @@ public class RestClient(IHttpClientFactory httpClientFactory, ILogger<RestClient
         {
             logger.LogWarning("Forwarding event {eventName} failed: {method} {origin} after {elapsedMs}ms - {error}",
                 eventName, method, origin, (long)Stopwatch.GetElapsedTime(startTime).TotalMilliseconds, OutboundError.Describe(ex));
-            // Callers and the web server log what is thrown here. Cancellation keeps its type because callers handle it.
-            if (ex is OperationCanceledException) throw;
+            // Callers and the web server log what is thrown here.
             throw OutboundError.Sanitize(ex, origin);
         }
     }
