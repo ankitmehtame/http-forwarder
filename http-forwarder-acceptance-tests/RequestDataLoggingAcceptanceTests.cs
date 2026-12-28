@@ -100,13 +100,8 @@ public sealed class RequestDataLoggingAcceptanceTests : IDisposable
     {
         using var baseFactory = CreateBaseFactory();
         using var factory = Configure(baseFactory);
-        using var http = factory.CreateClient();
-        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "test-mcp-key");
-        await using var transport = new HttpClientTransport(new HttpClientTransportOptions
-        { Endpoint = new Uri("http://localhost/mcp"), TransportMode = HttpTransportMode.StreamableHttp }, http);
-        await using var client = await McpClient.CreateAsync(transport, new McpClientOptions { ProtocolVersion = "2025-11-25" });
 
-        var result = await client.CallToolAsync("ping_request", new Dictionary<string, object?> { ["message"] = BodySecret });
+        var result = await CallMcpTool(factory, "ping_request", new() { ["message"] = BodySecret });
 
         result.IsError.ShouldBe(false);
         result.StructuredContent!.Value.GetProperty("body").GetString()!.ShouldContain("body-secret");
@@ -117,20 +112,55 @@ public sealed class RequestDataLoggingAcceptanceTests : IDisposable
     [Theory]
     [InlineData("POST")]
     [InlineData("PUT")]
-    public async Task RuleCanOptInToLoggingTheCallerBodyOnly(string method)
+    public async Task RuleCanOptInToLoggingTheCallerBody(string method)
     {
-        const string fixedContent = "fixed-content-value";
         using var baseFactory = CreateBaseFactory();
         using var factory = Configure(baseFactory, new ForwardingRule(method, EventName, "https://backend.test/")
-        { Content = fixedContent, Logging = new RuleLogging { Body = true } });
+        { Logging = new RuleLogging { Body = true } });
 
         using var response = await Send(factory, method);
 
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
-        _backend.Bodies.ShouldBe([fixedContent]);
+        _backend.Bodies.ShouldBe([Body]);
         _logs.Entries.Where(entry => entry.Contains(Body)).ShouldHaveSingleItem().ShouldContain($"Debug: {method} body for event {EventName}: ");
-        _logs.Entries.ShouldNotContain(entry => entry.Contains(fixedContent));
         _logs.Entries.ShouldNotContain(entry => entry.Contains(TokenSecret));
+    }
+
+    [Fact]
+    public async Task McpFixedContentIsNotLoggedWhenTheRuleOptsIn()
+    {
+        const string fixedContent = "fixed-content-value";
+        _backend.StatusCode = HttpStatusCode.ServiceUnavailable;
+        using var baseFactory = CreateBaseFactory();
+        using var factory = Configure(baseFactory, new ForwardingRule("POST", EventName, "https://backend.test/")
+        {
+            Content = fixedContent,
+            Mcp = new("fixed_content", "Send fixed content"),
+            Retry = RuleRetry.AllowedDefault,
+            Logging = new RuleLogging { Body = true }
+        });
+
+        await CallMcpTool(factory, "fixed_content", []);
+        // The stored retry keeps the old content after the rule changes.
+        const string newContent = "new-content-value";
+        var state = factory.Services.GetRequiredService<AppState>();
+        state.Rules = [state.Rules.Single() with { Content = newContent }];
+        var clock = (FakeClock)factory.Services.GetRequiredService<ISystemClock>();
+        clock.AddTime(TimeSpan.FromSeconds(31));
+        await factory.Services.GetRequiredService<ManualRetryBackgroundService>().ProcessPendingRequestsAsync(clock.UtcNow, CancellationToken.None);
+
+        _backend.Bodies.ShouldBe([fixedContent, newContent]);
+        _logs.Entries.ShouldNotContain(entry => entry.Contains(fixedContent) || entry.Contains(newContent));
+    }
+
+    private static async Task<ModelContextProtocol.Protocol.CallToolResult> CallMcpTool(WebApplicationFactory<Program> factory, string toolName, Dictionary<string, object?> arguments)
+    {
+        using var http = factory.CreateClient();
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "test-mcp-key");
+        await using var transport = new HttpClientTransport(new HttpClientTransportOptions
+        { Endpoint = new Uri("http://localhost/mcp"), TransportMode = HttpTransportMode.StreamableHttp }, http);
+        await using var client = await McpClient.CreateAsync(transport, new McpClientOptions { ProtocolVersion = "2025-11-25" });
+        return await client.CallToolAsync(toolName, arguments);
     }
 
     private CustomWebApplicationFactory<Program> CreateBaseFactory(string? maskedHeaders = null)

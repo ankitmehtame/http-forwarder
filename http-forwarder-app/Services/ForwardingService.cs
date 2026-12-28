@@ -62,8 +62,9 @@ public class ForwardingService : IForwardingService
             eventName,
             Encoding.UTF8.GetByteCount(body ?? string.Empty),
             RulesReader.Configuration.CreatePrettyDictionary(requestHeaders));
-        // Log only the caller's body here. A rule's fixed content can hold secrets.
-        if (fwdRule.Logging.Body)
+        // Never log a rule's fixed content, because it can hold secrets. MCP calls pass it here as the
+        // request body, and so do their retries and Pub/Sub messages, so skip every rule that has it.
+        if (fwdRule.Logging.Body && fwdRule.Content is null)
         {
             _logger.LogDebug("{method} body for event {eventName}: {body}", method, eventName, body?.TrimEnd());
         }

@@ -53,6 +53,18 @@ public class ForwardingRuleTests : IDisposable
     }
 
     [Fact]
+    public void ToString_HidesContent()
+    {
+        var rule = new ForwardingRule("POST", "test", "http://example.com") { Content = "fixed-secret" };
+
+        var text = rule.ToString();
+
+        text.ShouldContain("Content = ***, ");
+        text.ShouldNotContain("fixed-secret");
+        rule.Content.ShouldBe("fixed-secret");
+    }
+
+    [Fact]
     [Repeat(10)]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "xUnit1005:Fact methods should not have test data", Justification = "Special use-case for repeating a test")]
     public void ToString_WithHeadersAndTags_FormatsCorrectly()

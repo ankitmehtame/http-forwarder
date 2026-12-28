@@ -92,7 +92,7 @@ public record class ForwardingRule
         __PrettyIgnoredRequestHeaders ??= "[" + string.Join(", ", IgnoredRequestHeaders.Order(StringComparer.OrdinalIgnoreCase)) + "]";
         __PrettyTags ??= "[" + string.Join(", ", Tags.Order(StringComparer.OrdinalIgnoreCase)) + "]";
         var builder = new StringBuilder();
-        PrintMembers(builder);
+        (this with { Content = string.IsNullOrEmpty(Content) ? Content : "***" }).PrintMembers(builder);
         builder.Replace($", {nameof(TargetUrl)} = {TargetUrl}, {nameof(HasContent)} = ", $", {nameof(TargetUrl)} = {UrlRedactor.ToOrigin(TargetUrl)}, {nameof(HasContent)} = ");
         builder.Replace($", {nameof(Headers)} = System.Collections.Generic.Dictionary`2[System.String,System.String]", string.Empty);
         builder.Replace($", {nameof(Headers)} = System.Collections.Immutable.ImmutableDictionary`2[System.String,System.String]", string.Empty);

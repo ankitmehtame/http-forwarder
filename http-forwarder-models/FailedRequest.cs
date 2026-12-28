@@ -15,4 +15,9 @@ public record class FailedRequest(
     int AttemptCount,
     DateTimeOffset NextAttempt,
     string? LastError
-);
+)
+{
+    // Leaves out the body, headers and error, because they can hold secrets.
+    public override string ToString() =>
+        $"{nameof(Id)} = {Id}, {nameof(Rule)} = {{ {Rule} }}, {nameof(AttemptCount)} = {AttemptCount}, {nameof(NextAttempt)} = {NextAttempt:o}";
+}

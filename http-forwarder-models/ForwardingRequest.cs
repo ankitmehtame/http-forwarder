@@ -47,7 +47,7 @@ public record class ForwardingRequest(
     {
         __PrettyHeaders ??= new(RequestHeaders);
         var builder = new StringBuilder();
-        PrintMembers(builder);
+        (this with { Content = string.IsNullOrEmpty(Content) ? Content : "***" }).PrintMembers(builder);
         builder.Replace($", {nameof(RequestHeaders)} = System.Collections.Generic.Dictionary`2[System.String,System.String]", $", {nameof(RequestHeaders)} = {__PrettyHeaders}");
         builder.Replace($", {nameof(RequestHeaders)} = System.Collections.Immutable.ImmutableSortedDictionary`2[System.String,System.String]", $", {nameof(RequestHeaders)} = {__PrettyHeaders}");
         return builder.ToString();
