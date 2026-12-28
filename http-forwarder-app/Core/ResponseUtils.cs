@@ -1,3 +1,5 @@
+using http_forwarder_app.Core;
+
 namespace http_forwarder_app
 {
     public static class ResponseUtils
@@ -33,9 +35,14 @@ namespace http_forwarder_app
             response.Headers.Remove("transfer-encoding");
             response.Headers.Remove("Set-Cookie");
 
-            using (var responseStream = await callResponseMessage.Content.ReadAsStreamAsync())
+            try
             {
+                using var responseStream = await callResponseMessage.Content.ReadAsStreamAsync();
                 await responseStream.CopyToAsync(response.Body, StreamCopyBufferSize, cancellationToken);
+            }
+            catch (Exception ex) when (OutboundError.IsResponseReadError(ex))
+            {
+                throw OutboundError.Sanitize(ex, callResponseMessage);
             }
         }
     }

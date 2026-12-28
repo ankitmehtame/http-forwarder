@@ -18,4 +18,11 @@ public class UrlRedactorTests
     {
         UrlRedactor.ToOrigin(url).ShouldBe(expected);
     }
+
+    [Fact]
+    public void RuleDtoToString_RedactsTargetUrl()
+    {
+        new ForwardingRuleDto("GET", "test", "https://user:secret@example.com/secret?key=secret").ToString()
+            .ShouldBe("Method = GET, Event = test, TargetUrl = https://example.com");
+    }
 }

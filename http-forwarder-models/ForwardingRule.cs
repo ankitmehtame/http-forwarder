@@ -166,6 +166,9 @@ public record class ForwardingRuleDto(string Method,
     { }
 
     public ForwardingRuleDto() : this(string.Empty, string.Empty, string.Empty) { }
+
+    public override string ToString() =>
+        $"{nameof(Method)} = {Method}, {nameof(Event)} = {Event}, {nameof(TargetUrl)} = {UrlRedactor.ToOrigin(TargetUrl)}";
 }
 
 public sealed record ForwardingRuleMcp(string ToolName, string Description);

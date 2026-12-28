@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using http_forwarder_app;
 using http_forwarder_app.Models;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -38,7 +39,7 @@ public class LogRedactionAcceptanceTests
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
         backend.RequestUrls.ShouldHaveSingleItem().ShouldContain("/path-secret/send?key=query-secret");
         // Without this check a filter that hides HttpClient logs would let the test pass.
-        factory.Services.GetRequiredService<ILoggerFactory>().CreateLogger($"System.Net.Http.HttpClient.{EventName}.LogicalHandler")
+        factory.Services.GetRequiredService<ILoggerFactory>().CreateLogger($"System.Net.Http.HttpClient.{(ignoreSslError ? Constants.HTTP_CLIENT_IGNORE_SSL_ERROR : EventName)}.LogicalHandler")
             .IsEnabled(httpLogLevel is null ? LogLevel.Information : LogLevel.Trace).ShouldBeTrue();
         logs.Entries.ShouldContain(entry => entry.Contains($"Forwarded event {EventName}: {method} https://backend.test returned 200"));
         ShouldNotContainSecrets(logs);
@@ -67,8 +68,47 @@ public class LogRedactionAcceptanceTests
 
         await Should.ThrowAsync<HttpRequestException>(() => Send(factory, "POST", false));
 
-        logs.Entries.ShouldContain(entry => entry.Contains($"Warning: Forwarding event {EventName} failed: POST https://backend.test threw HttpRequestException"));
+        logs.Entries.ShouldContain(entry => entry.Contains($"Warning: Forwarding event {EventName} failed: POST https://backend.test after") && entry.Contains("HttpRequestException"));
         ShouldNotContainSecrets(logs);
+    }
+
+    [Theory]
+    [InlineData("{0}\r\n\r\n", false)]
+    [InlineData("HTTP/1.1 200 OK\r\n{0}\r\n\r\n", false)]
+    [InlineData("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n{0}\r\n\r\n", false)]
+    [InlineData("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{0}\r\n", false)]
+    [InlineData("HTTP/1.1 503 Unavailable\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n{0}\r\n\r\n", true)]
+    public async Task MalformedResponseThatEchoesTheRequestDoesNotExposeTheUrl(string responseFormat, bool allowRetry)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var serve = EchoRequestLine(listener, responseFormat);
+        var logs = new LogCapturingProvider();
+        using var baseFactory = CreateBaseFactory(null);
+        using var factory = Configure(baseFactory, new SocketsHttpHandler(), logs);
+        var targetUrl = $"http://{listener.LocalEndpoint}/path-secret/send?key=query-secret";
+
+        var exception = await Should.ThrowAsync<Exception>(() => Send(factory, allowRetry ? "POST" : "GET", false, targetUrl, allowRetry));
+
+        (await serve).ShouldContain("/path-secret/send?key=query-secret");
+        // The web server logs the unhandled exception in full, so the exception must be safe too.
+        var text = exception.ToString();
+        text.ShouldContain($"Request to http://{listener.LocalEndpoint} failed");
+        text.ShouldContain("InvalidResponse");
+        text.ShouldNotContain("-secret");
+        text.ShouldNotContain("2D-73-65-63-72-65-74"); // .NET prints invalid chunk headers as hex
+        ShouldNotContainSecrets(logs);
+    }
+
+    private static async Task<string> EchoRequestLine(TcpListener listener, string responseFormat)
+    {
+        using var client = await listener.AcceptTcpClientAsync();
+        var stream = client.GetStream();
+        var buffer = new byte[8192];
+        var count = await stream.ReadAsync(buffer);
+        var requestLine = System.Text.Encoding.ASCII.GetString(buffer, 0, count).Split("\r\n")[0];
+        await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes(string.Format(responseFormat, requestLine)));
+        return requestLine;
     }
 
     private static CustomWebApplicationFactory<Program> CreateBaseFactory(string? httpLogLevel)
@@ -79,7 +119,7 @@ public class LogRedactionAcceptanceTests
             : factory.WithSettings(new Dictionary<string, string?> { ["Logging:LogLevel:System.Net.Http"] = httpLogLevel });
     }
 
-    private static WebApplicationFactory<Program> Configure(CustomWebApplicationFactory<Program> factory, StubBackend backend, LogCapturingProvider logs) =>
+    private static WebApplicationFactory<Program> Configure(CustomWebApplicationFactory<Program> factory, HttpMessageHandler backend, LogCapturingProvider logs) =>
         factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
         {
             services.AddSingleton<ILoggerProvider>(logs);
@@ -88,10 +128,10 @@ public class LogRedactionAcceptanceTests
             services.AddHttpClient(Constants.HTTP_CLIENT_IGNORE_SSL_ERROR).ConfigurePrimaryHttpMessageHandler(() => backend);
         }));
 
-    private static async Task<HttpResponseMessage> Send(WebApplicationFactory<Program> factory, string method, bool ignoreSslError)
+    private static async Task<HttpResponseMessage> Send(WebApplicationFactory<Program> factory, string method, bool ignoreSslError, string targetUrl = TargetUrl, bool allowRetry = false)
     {
         using var client = factory.CreateClient();
-        factory.Services.GetRequiredService<AppState>().Rules = [new ForwardingRule(method, EventName, TargetUrl) { IgnoreSslError = ignoreSslError }];
+        factory.Services.GetRequiredService<AppState>().Rules = [new ForwardingRule(method, EventName, targetUrl) { IgnoreSslError = ignoreSslError, Retry = RuleRetry.Create(allowRetry) }];
         using var request = new HttpRequestMessage(new HttpMethod(method), $"/forward/{EventName}");
         if (method is "POST" or "PUT") request.Content = new StringContent("{}", System.Text.Encoding.UTF8, "application/json");
         return await client.SendAsync(request);

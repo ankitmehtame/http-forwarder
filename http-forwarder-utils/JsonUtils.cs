@@ -39,7 +39,7 @@ public static class JsonUtils
     private static Exception CreateDeserializeException(string? typeName, Exception ex)
     {
         var reason = ex is JsonException { LineNumber: { } line, BytePositionInLine: { } position }
-            ? string.Create(CultureInfo.InvariantCulture, $"invalid JSON at line {line + 1}, byte {position + 1}")
+            ? string.Create(CultureInfo.InvariantCulture, $"invalid syntax or value at line {line + 1}, byte {position + 1}")
             : ex.GetType().Name;
         return new Exception($"Unable to deserialize json for type {typeName} - {reason}");
     }
