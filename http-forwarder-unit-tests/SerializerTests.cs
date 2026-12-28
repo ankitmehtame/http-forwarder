@@ -219,6 +219,19 @@ public class SerializerTests
     }
 
     [Fact]
+    public void IsCallerBodyIsSerializedAndDefaultsToFalse()
+    {
+        // Data from versions without the field must not count as a caller's body.
+        JsonUtils.Deserialize<ForwardingRequest>("""{"method":"POST","event":"test","content":"x"}""")!.IsCallerBody.ShouldBeFalse();
+        var stored = JsonUtils.Deserialize<FailedRequest>("""{"requestBody":"x"}""")!;
+        stored.IsCallerBody.ShouldBeFalse();
+
+        var request = new ForwardingRequest("POST", "test", "x") { IsCallerBody = true };
+        JsonUtils.Deserialize<ForwardingRequest>(JsonUtils.Serialize(request, false))!.IsCallerBody.ShouldBeTrue();
+        JsonUtils.Deserialize<FailedRequest>(JsonUtils.Serialize(stored with { IsCallerBody = true }, false))!.IsCallerBody.ShouldBeTrue();
+    }
+
+    [Fact]
     public void DeserializesForwardingRequestWithNoHeadersCorrectly()
     {
         var reqJson = """

@@ -5,6 +5,7 @@ using Google.Cloud.PubSub.V1;
 using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using http_forwarder_app;
+using http_forwarder_app.Cloud;
 using http_forwarder_app.Models;
 using http_forwarder_app.Services;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -22,6 +23,7 @@ public sealed class RequestDataLoggingAcceptanceTests : IDisposable
     private const string EventName = "sensitive-event";
     private const string BodySecret = "body-secret-\u00e9";
     private const string TokenSecret = "token-secret";
+    private const string FixedContent = "fixed-content-value";
     private const string Body = $$"""{"message":"{{BodySecret}}"}""";
     private const int BodyBytes = 28; // UTF-8 bytes. The body has 27 characters.
 
@@ -62,9 +64,7 @@ public sealed class RequestDataLoggingAcceptanceTests : IDisposable
 
         using var response = await Send(factory, "POST");
         response.StatusCode.ShouldBe(HttpStatusCode.Accepted);
-        var clock = (FakeClock)factory.Services.GetRequiredService<ISystemClock>();
-        clock.AddTime(TimeSpan.FromSeconds(31));
-        await factory.Services.GetRequiredService<ManualRetryBackgroundService>().ProcessPendingRequestsAsync(clock.UtcNow, CancellationToken.None);
+        await RunRetry(factory);
 
         _backend.Bodies.ShouldBe([Body, Body]);
         ShouldHaveLoggedBodySize(times: 2);
@@ -110,51 +110,103 @@ public sealed class RequestDataLoggingAcceptanceTests : IDisposable
     }
 
     [Theory]
-    [InlineData("POST")]
-    [InlineData("PUT")]
-    public async Task RuleCanOptInToLoggingTheCallerBody(string method)
+    [InlineData("POST", null)]
+    [InlineData("PUT", null)]
+    [InlineData("POST", FixedContent)]
+    [InlineData("PUT", FixedContent)]
+    public async Task RuleCanOptInToLoggingTheCallerBodyOnly(string method, string? content)
     {
         using var baseFactory = CreateBaseFactory();
         using var factory = Configure(baseFactory, new ForwardingRule(method, EventName, "https://backend.test/")
-        { Logging = new RuleLogging { Body = true } });
+        { Content = content, Logging = new RuleLogging { Body = true } });
 
         using var response = await Send(factory, method);
 
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
-        _backend.Bodies.ShouldBe([Body]);
+        _backend.Bodies.ShouldBe([content ?? Body]);
         _logs.Entries.Where(entry => entry.Contains(Body)).ShouldHaveSingleItem().ShouldContain($"Debug: {method} body for event {EventName}: ");
-        _logs.Entries.ShouldNotContain(entry => entry.Contains(TokenSecret));
+        _logs.Entries.ShouldNotContain(entry => entry.Contains(FixedContent) || entry.Contains(TokenSecret));
     }
 
     [Theory]
-    [InlineData("new-content-value")]
-    [InlineData(null)]
-    public async Task McpFixedContentIsNotLoggedWhenTheRuleOptsIn(string? newContent)
+    [InlineData("new-content-value", "new-content-value")]
+    [InlineData(null, FixedContent)]
+    public async Task McpFixedContentIsNotLoggedWhenTheRuleChangesBeforeTheRetry(string? newContent, string expectedRetryBody)
     {
-        const string fixedContent = "fixed-content-value";
         _backend.StatusCode = HttpStatusCode.ServiceUnavailable;
         using var baseFactory = CreateBaseFactory();
-        using var factory = Configure(baseFactory, new ForwardingRule("POST", EventName, "https://backend.test/")
-        {
-            HasContent = false,
-            Content = fixedContent,
-            Mcp = new("fixed_content", "Send fixed content"),
-            Retry = RuleRetry.AllowedDefault,
-            Logging = new RuleLogging { Body = true }
-        });
-
-        ForwardingMcpTools.ValidateRules(factory.Services.GetRequiredService<AppState>());
+        using var factory = Configure(baseFactory, FixedContentRule());
+        var state = factory.Services.GetRequiredService<AppState>();
+        ForwardingMcpTools.ValidateRules(state);
 
         await CallMcpTool(factory, "fixed_content", []);
-        // The rule changes while the retry is pending.
-        var state = factory.Services.GetRequiredService<AppState>();
         state.Rules = [state.Rules.Single() with { Content = newContent }];
+        await RunRetry(factory);
+
+        _backend.Bodies.ShouldBe([FixedContent, expectedRetryBody]);
+        _logs.Entries.ShouldNotContain(entry => entry.Contains("-content-value"));
+    }
+
+    [Fact]
+    public async Task CallerBodySurvivesARuleChangeBeforeTheRetry()
+    {
+        _backend.StatusCode = HttpStatusCode.ServiceUnavailable;
+        using var baseFactory = CreateBaseFactory();
+        using var factory = Configure(baseFactory, FixedContentRule());
+        var state = factory.Services.GetRequiredService<AppState>();
+
+        using var response = await Send(factory, "POST");
+        state.Rules = [state.Rules.Single() with { Content = null, HasContent = true }];
+        await RunRetry(factory);
+
+        _backend.Bodies.ShouldBe([FixedContent, Body]);
+        _logs.Entries.Count(entry => entry.Contains($"POST body for event {EventName}: {Body}")).ShouldBe(2);
+        _logs.Entries.ShouldNotContain(entry => entry.Contains(FixedContent));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ListenerLogsAPublishedBodyOnlyWhenTheCallerSuppliedIt(bool useMcp)
+    {
+        using var baseFactory = CreateBaseFactory();
+        using var factory = Configure(baseFactory);
+        var state = factory.Services.GetRequiredService<AppState>();
+        var rule = FixedContentRule() with { Tags = ["cloud"] };
+        state.Rules = [];
+        state.RemoteRules = [rule];
+        ForwardingMcpTools.ValidateRules(state);
+
+        if (useMcp) await CallMcpTool(factory, "fixed_content", []);
+        else (await Send(factory, "POST")).Dispose();
+        var publisher = (StubPublisherClientFactory)factory.Services.GetRequiredService<IPublisherClientFactory>();
+        var message = publisher.PublishedMessages.ShouldHaveSingleItem();
+        message.PublishTime = Timestamp.FromDateTimeOffset(DateTimeOffset.UnixEpoch);
+        // The rule loses its content on every instance while the message is in flight.
+        state.RemoteRules = [];
+        state.Rules = [rule with { Content = null }];
+        var handler = factory.Services.GetRequiredService<CloudMessageHandlerFactory>().CreateHandler(canForwardToTopic: false, cancellationToken: CancellationToken.None);
+        (await handler.OnMessage(message, CancellationToken.None)).ShouldBe(SubscriberClient.Reply.Ack);
+
+        _backend.Bodies.ShouldBe([useMcp ? FixedContent : Body]);
+        _logs.Entries.Count(entry => entry.Contains($"POST body for event {EventName}: {Body}")).ShouldBe(useMcp ? 0 : 1);
+        _logs.Entries.ShouldNotContain(entry => entry.Contains(FixedContent) || entry.Contains(TokenSecret));
+    }
+
+    private static ForwardingRule FixedContentRule() => new("POST", EventName, "https://backend.test/")
+    {
+        HasContent = false,
+        Content = FixedContent,
+        Mcp = new("fixed_content", "Send fixed content"),
+        Retry = RuleRetry.AllowedDefault,
+        Logging = new RuleLogging { Body = true }
+    };
+
+    private static async Task RunRetry(WebApplicationFactory<Program> factory)
+    {
         var clock = (FakeClock)factory.Services.GetRequiredService<ISystemClock>();
         clock.AddTime(TimeSpan.FromSeconds(31));
         await factory.Services.GetRequiredService<ManualRetryBackgroundService>().ProcessPendingRequestsAsync(clock.UtcNow, CancellationToken.None);
-
-        _backend.Bodies.ShouldBe([fixedContent, newContent ?? string.Empty]);
-        _logs.Entries.ShouldNotContain(entry => entry.Contains("-content-value"));
     }
 
     private static async Task<ModelContextProtocol.Protocol.CallToolResult> CallMcpTool(WebApplicationFactory<Program> factory, string toolName, Dictionary<string, object?> arguments)

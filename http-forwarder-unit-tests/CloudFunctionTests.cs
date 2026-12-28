@@ -341,7 +341,8 @@ public class FunctionUnitTests
             Event: eventName,
             Method: requestMethod,
             Content: jsonContent,
-            RequestHeaders: publishedHeaders);
+            RequestHeaders: publishedHeaders)
+        { IsCallerBody = true };
 
         mockPublishingService
             .Setup(ps => ps.Publish(projectId, topicId, It.Is<ForwardingRequest>(r => r == fwdRequest)))

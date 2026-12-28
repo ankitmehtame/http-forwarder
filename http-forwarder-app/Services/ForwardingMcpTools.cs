@@ -50,8 +50,9 @@ public sealed class ForwardingMcpToolExecutor(ForwardingOrchestrator orchestrato
         timeout.CancelAfter(configuration.GetOutboundHttpTimeout());
         try
         {
-            var effectiveBody = rule.BodySchema is null && rule.Content is not null ? rule.Content : body;
-            using var outcome = await orchestrator.ForwardAsync(rule.Method, rule.Event, effectiveBody, new Dictionary<string, string>(), trustedBase, timeout.Token,
+            var usesFixedContent = rule.BodySchema is null && rule.Content is not null;
+            var effectiveBody = usesFixedContent ? rule.Content : body;
+            using var outcome = await orchestrator.ForwardAsync(rule.Method, rule.Event, effectiveBody, new Dictionary<string, string>(), trustedBase, isCallerBody: !usesFixedContent, timeout.Token,
                 configuration.GetValue("MCP_MAX_RESPONSE_BYTES", 1048576));
             var status = outcome.StatusCode ?? (outcome.Kind == ForwardingOutcomeKind.NoBody ? 400 : 404);
             var maxBytes = configuration.GetValue("MCP_MAX_RESPONSE_BYTES", 1048576);

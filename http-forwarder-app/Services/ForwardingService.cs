@@ -27,14 +27,14 @@ public class ForwardingService : IForwardingService
         return ProcessGetOrDeleteEvent(HttpMethods.Get, eventName, requestHostUrl, requestHeaders);
     }
 
-    public Task<OneOf<HttpResponseRuleResult, NoMatchingRuleResult, NoBodyRuleResult, RemoteRuleFoundResult>> ProcessPostEvent(string eventName, string? requestHostUrl, string requestContent, IDictionary<string, string> requestHeaders)
+    public Task<OneOf<HttpResponseRuleResult, NoMatchingRuleResult, NoBodyRuleResult, RemoteRuleFoundResult>> ProcessPostEvent(string eventName, string? requestHostUrl, string requestContent, IDictionary<string, string> requestHeaders, bool isCallerBody)
     {
-        return ProcessPostOrPutEvent(HttpMethods.Post, eventName, requestHostUrl, requestContent, requestHeaders);
+        return ProcessPostOrPutEvent(HttpMethods.Post, eventName, requestHostUrl, requestContent, requestHeaders, isCallerBody);
     }
 
-    public Task<OneOf<HttpResponseRuleResult, NoMatchingRuleResult, NoBodyRuleResult, RemoteRuleFoundResult>> ProcessPutEvent(string eventName, string? requestHostUrl, string requestContent, IDictionary<string, string> requestHeaders)
+    public Task<OneOf<HttpResponseRuleResult, NoMatchingRuleResult, NoBodyRuleResult, RemoteRuleFoundResult>> ProcessPutEvent(string eventName, string? requestHostUrl, string requestContent, IDictionary<string, string> requestHeaders, bool isCallerBody)
     {
-        return ProcessPostOrPutEvent(HttpMethods.Put, eventName, requestHostUrl, requestContent, requestHeaders);
+        return ProcessPostOrPutEvent(HttpMethods.Put, eventName, requestHostUrl, requestContent, requestHeaders, isCallerBody);
     }
 
     public Task<OneOf<HttpResponseRuleResult, NoMatchingRuleResult, RemoteRuleFoundResult>> ProcessDeleteEvent(string eventName, string? requestHostUrl, IDictionary<string, string> requestHeaders)
@@ -42,7 +42,7 @@ public class ForwardingService : IForwardingService
         return ProcessGetOrDeleteEvent(HttpMethods.Delete, eventName, requestHostUrl, requestHeaders);
     }
 
-    private async Task<OneOf<HttpResponseRuleResult, NoMatchingRuleResult, NoBodyRuleResult, RemoteRuleFoundResult>> ProcessPostOrPutEvent(string method, string eventName, string? requestHostUrl, string requestContent, IDictionary<string, string> requestHeaders)
+    private async Task<OneOf<HttpResponseRuleResult, NoMatchingRuleResult, NoBodyRuleResult, RemoteRuleFoundResult>> ProcessPostOrPutEvent(string method, string eventName, string? requestHostUrl, string requestContent, IDictionary<string, string> requestHeaders, bool isCallerBody)
     {
         if (method != HttpMethods.Post && method != HttpMethods.Put) throw new ArgumentException($"Method {method} is not supported here", nameof(method));
         var fwdRule = RulesReader.Find(method, eventName);
@@ -62,9 +62,8 @@ public class ForwardingService : IForwardingService
             eventName,
             Encoding.UTF8.GetByteCount(body ?? string.Empty),
             RulesReader.Configuration.CreatePrettyDictionary(requestHeaders));
-        // Never log a rule's fixed content, because it can hold secrets. MCP calls pass it here as the
-        // request body, and so do their retries and Pub/Sub messages, so skip every rule that has it.
-        if (fwdRule.Logging.Body && fwdRule.Content is null)
+        // The body can also be a rule's fixed content, which can hold secrets and must not be logged.
+        if (fwdRule.Logging.Body && isCallerBody)
         {
             _logger.LogDebug("{method} body for event {eventName}: {body}", method, eventName, body?.TrimEnd());
         }

@@ -104,7 +104,7 @@ public class ForwardingRequestTests : IDisposable
         var result = request.ToString();
 
         // Assert
-        result.ShouldBe("Method = GET, Event = test-event, Content = ***, RequestHeaders = [{Content-Type=application/json}, {X-Test=true}]");
+        result.ShouldBe("Method = GET, Event = test-event, Content = ***, RequestHeaders = [{Content-Type=application/json}, {X-Test=true}], IsCallerBody = False");
         request.Content.ShouldBe("content");
     }
 

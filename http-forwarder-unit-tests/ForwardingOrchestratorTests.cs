@@ -27,13 +27,13 @@ public class ForwardingOrchestratorTests
     [Fact]
     public async Task MissingRuleAndBodyReturnDistinctOutcomes()
     {
-        _forwarding.Setup(x => x.ProcessPostEvent("missing", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IDictionary<string, string>>()))
+        _forwarding.Setup(x => x.ProcessPostEvent("missing", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IDictionary<string, string>>(), It.IsAny<bool>()))
             .ReturnsAsync(NoMatchingRuleResult.Instance);
-        _forwarding.Setup(x => x.ProcessPostEvent("required", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IDictionary<string, string>>()))
+        _forwarding.Setup(x => x.ProcessPostEvent("required", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IDictionary<string, string>>(), It.IsAny<bool>()))
             .ReturnsAsync(NoBodyRuleResult.Instance);
         var service = Create();
-        using var missing = await service.ForwardAsync("POST", "missing", "", new Dictionary<string, string>(), "http://localhost");
-        using var required = await service.ForwardAsync("POST", "required", "", new Dictionary<string, string>(), "http://localhost");
+        using var missing = await service.ForwardAsync("POST", "missing", "", new Dictionary<string, string>(), "http://localhost", isCallerBody: true);
+        using var required = await service.ForwardAsync("POST", "required", "", new Dictionary<string, string>(), "http://localhost", isCallerBody: true);
         missing.Kind.ShouldBe(ForwardingOutcomeKind.NoMatchingRule);
         required.Kind.ShouldBe(ForwardingOutcomeKind.NoBody);
     }
@@ -47,11 +47,11 @@ public class ForwardingOrchestratorTests
         var response = new HttpResponseRuleResult(new HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable)
         { Content = new StringContent("backend failed") }, rule);
         if (method == "POST")
-            _forwarding.Setup(x => x.ProcessPostEvent("failed", "http://localhost", "raw", It.IsAny<IDictionary<string, string>>())).ReturnsAsync(response);
+            _forwarding.Setup(x => x.ProcessPostEvent("failed", "http://localhost", "raw", It.IsAny<IDictionary<string, string>>(), It.IsAny<bool>())).ReturnsAsync(response);
         else
-            _forwarding.Setup(x => x.ProcessPutEvent("failed", "http://localhost", "raw", It.IsAny<IDictionary<string, string>>())).ReturnsAsync(response);
+            _forwarding.Setup(x => x.ProcessPutEvent("failed", "http://localhost", "raw", It.IsAny<IDictionary<string, string>>(), It.IsAny<bool>())).ReturnsAsync(response);
 
-        using var outcome = await Create().ForwardAsync(method, "failed", "raw", new Dictionary<string, string>(), "http://localhost");
+        using var outcome = await Create().ForwardAsync(method, "failed", "raw", new Dictionary<string, string>(), "http://localhost", isCallerBody: true);
         outcome.StatusCode.ShouldBe(202);
         outcome.RetryId.ShouldNotBeNull();
         _storage.Verify(x => x.Store(It.Is<FailedRequest>(r => r.Id == outcome.RetryId && r.Rule.Method == method && r.AttemptCount == 1 && r.LastError == "backend failed")), Times.Once);
@@ -63,7 +63,7 @@ public class ForwardingOrchestratorTests
         var rule = new ForwardingRule("GET", "remote", "/target");
         _forwarding.Setup(x => x.ProcessGetEvent("remote", It.IsAny<string>(), It.IsAny<IDictionary<string, string>>()))
             .ReturnsAsync(new RemoteRuleFoundResult(rule));
-        using var outcome = await Create(true).ForwardAsync("GET", "remote", null, new Dictionary<string, string>(), "http://localhost");
+        using var outcome = await Create(true).ForwardAsync("GET", "remote", null, new Dictionary<string, string>(), "http://localhost", isCallerBody: true);
         outcome.Kind.ShouldBe(ForwardingOutcomeKind.RemoteRule);
         outcome.Response.ShouldBeNull();
     }
@@ -75,9 +75,9 @@ public class ForwardingOrchestratorTests
     {
         var rule = new ForwardingRule("POST", "remote", "/target")
         { Tags = System.Collections.Immutable.ImmutableHashSet.Create("cloud") };
-        _forwarding.Setup(x => x.ProcessPostEvent("remote", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IDictionary<string, string>>()))
+        _forwarding.Setup(x => x.ProcessPostEvent("remote", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IDictionary<string, string>>(), It.IsAny<bool>()))
             .ReturnsAsync(new RemoteRuleFoundResult(rule));
-        using var outcome = await Create(publisher).ForwardAsync("POST", "remote", "raw", new Dictionary<string, string>(), "http://localhost");
+        using var outcome = await Create(publisher).ForwardAsync("POST", "remote", "raw", new Dictionary<string, string>(), "http://localhost", isCallerBody: true);
         outcome.Kind.ShouldBe(ForwardingOutcomeKind.RemoteRule);
         outcome.StatusCode.ShouldBe(status);
         _storage.Verify(x => x.Store(It.IsAny<FailedRequest>()), Times.Never);

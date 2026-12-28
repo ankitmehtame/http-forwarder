@@ -149,7 +149,8 @@ public class Function : IHttpFunction
             Method: requestMethod,
             Event: eventName,
             Content: requestBody,
-            RequestHeaders: requestHeaders);
+            RequestHeaders: requestHeaders)
+        { IsCallerBody = true };
 
         var publishingResult = await _publishingService.Publish(
             projectId: _projectId,

@@ -95,7 +95,8 @@ public class ForwarderAcceptanceTests(CustomWebApplicationFactory<Program> facto
             Method: "POST",
             Event: "cloud-test",
             Content: """{}""",
-            RequestHeaders: ImmutableSortedDictionary<string, string>.Empty.Add("Content-Type", "application/json; charset=utf-8"));
+            RequestHeaders: ImmutableSortedDictionary<string, string>.Empty.Add("Content-Type", "application/json; charset=utf-8"))
+        { IsCallerBody = true };
         var expectedMessageJson = JsonUtils.Serialize(expectedMessage, false);
         messageData.ShouldBe(expectedMessageJson);
     }

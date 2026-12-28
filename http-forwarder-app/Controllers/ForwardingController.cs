@@ -75,7 +75,7 @@ namespace http_forwarder_app.Controllers
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(HttpContext.RequestAborted);
             timeout.CancelAfter(_configuration.GetOutboundHttpTimeout());
             using var outcome = await _orchestrator.ForwardAsync(method, eventName, body,
-                Request.Headers.GetHeaders(), GetHostUrl(Request), timeout.Token);
+                Request.Headers.GetHeaders(), GetHostUrl(Request), isCallerBody: true, timeout.Token);
             if (outcome.Response is not null)
             {
                 if (outcome.RetryId is not null || outcome.Kind == ForwardingOutcomeKind.RemoteRule)
