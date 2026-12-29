@@ -43,6 +43,12 @@ public class RetryBackgroundService : BackgroundService
     /// <summary>Makes one attempt. Returns false if the outcome could not be saved, which leaves the request due.</summary>
     private async Task<bool> ProcessRequestAsync(FailedRequest request, CancellationToken stoppingToken)
     {
+        if (IsStale(request))
+        {
+            _logger.LogInformation("Removing request {requestId} with event {eventName} from storage without another attempt as it has expired", request.Id, request.Rule.Event);
+            return TrySaveOutcome(request, () => _storage.Remove(request.Id));
+        }
+
         OneOf<HttpResponseRuleResult, NoMatchingRuleResult, NoBodyRuleResult, RemoteRuleFoundResult> result;
         try
         {
@@ -59,6 +65,15 @@ public class RetryBackgroundService : BackgroundService
             return TrySaveOutcome(request, () => HandleException(request));
         }
         return TrySaveOutcome(request, () => HandleResult(request, result));
+    }
+
+    // An attempt that is due at the expiry can start slightly late, so allow a margin after its planned time.
+    private bool IsStale(FailedRequest request)
+    {
+        var retry = _forwardingService.FindLocalRule(request.Rule.Method, request.Rule.Event)?.Retry ?? RuleRetry.AllowedDefault;
+        var expiry = request.FirstAttempt.Add(GetValidExpiry(retry));
+        var lastStart = expiry > request.NextAttempt ? expiry : request.NextAttempt;
+        return _clock.UtcNow > lastStart.Add(Constants.RetryIntervalMin);
     }
 
     // An error here must not count as a failed attempt, because the backend may have accepted the request.
@@ -216,7 +231,8 @@ public class RetryBackgroundService : BackgroundService
         var maxWait = Constants.RetryIntervalMax;
         var nextAttempt = DateTimeOffset.MaxValue;
         int currentHash = 0;
-        var forceProcessing = false;
+        // The first pass must read the storage, because it can hold requests from before a restart.
+        var forceProcessing = true;
         _storage.StorageUpdated -= OnStorageUpdated;
         _storage.StorageUpdated += OnStorageUpdated;
 
@@ -235,16 +251,10 @@ public class RetryBackgroundService : BackgroundService
             if (forceProcessing || currentHash != prevHash || nextAttempt <= executionTime || waitTokenSource.IsCancellationRequested || prevWaitCancellationRequested)
             {
                 // Storage has changed or next attempt is due, process any requests that are due now
-                forceProcessing = !await ProcessPendingAsync(executionTime, stoppingToken);
-                if (forceProcessing)
-                {
-                    // The requests are still due. Storage updates must not cut this wait short, or the loop could spin.
-                    await _timeDelayService.DelayAsync(Constants.RetryIntervalMin, stoppingToken).IgnoreCancellation();
-                    continue;
-                }
-
                 try
                 {
+                    forceProcessing = !await ProcessPendingAsync(executionTime, stoppingToken);
+
                     // Get all requests to compute the nearest NextAttempt in the future
                     var notDue = _storage.GetAllRequests();
                     var next = notDue
@@ -252,9 +262,22 @@ public class RetryBackgroundService : BackgroundService
                         .FirstOrDefault();
                     nextAttempt = next?.NextAttempt ?? DateTimeOffset.MaxValue;
                 }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "Failed to compute next retry time from storage. Falling back to periodic wake.");
+                    // An error that leaves this method stops the whole app
+                    _logger.LogError(ex, "Failed to process the retry storage. Will try again in {delay}", Constants.RetryIntervalMin);
+                    forceProcessing = true;
+                }
+
+                if (forceProcessing)
+                {
+                    // Requests can still be due. Storage updates must not cut this wait short, or the loop could spin.
+                    await _timeDelayService.DelayAsync(Constants.RetryIntervalMin, stoppingToken).IgnoreCancellation();
+                    continue;
                 }
             }
 

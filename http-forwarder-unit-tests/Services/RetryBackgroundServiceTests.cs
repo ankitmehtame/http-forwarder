@@ -351,6 +351,128 @@ public class RetryBackgroundServiceTests
         _storageMock.Verify(x => x.Store(It.IsAny<FailedRequest>()), Times.Never);
     }
 
+    [Fact]
+    public async Task ExecuteAsync_AfterRestart_ShouldProcessOverdueRequestInExistingStorage()
+    {
+        var rule = CreateRule();
+        var request = CreateTestRequest(rule);
+        using var directory = new StorageDirectory(request);
+        SetupSuccessfulAttempt(request, rule);
+        StopAtDelay(1);
+
+        await CreateServiceWithRealStorage(directory).ExecuteAsync(_cts.Token);
+
+        VerifyAttempts(request, Times.Once());
+        directory.ReadRequests().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_AfterRestart_ShouldWaitForStoredNextAttempt()
+    {
+        var rule = CreateRule();
+        var request = CreateTestRequest(rule) with { NextAttempt = _startTime.AddMinutes(10) };
+        using var directory = new StorageDirectory(request);
+        SetupSuccessfulAttempt(request, rule);
+        var delays = StopAtDelay(2, onDelay: delay =>
+        {
+            if (delay == TimeSpan.FromMinutes(10)) VerifyAttempts(request, Times.Never());
+            _clockMock.Setup(x => x.UtcNow).Returns(_startTime + delay);
+        });
+
+        await CreateServiceWithRealStorage(directory).ExecuteAsync(_cts.Token);
+
+        delays[0].ShouldBe(TimeSpan.FromMinutes(10));
+        VerifyAttempts(request, Times.Once());
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_AfterRestart_ShouldRemoveExpiredRequestWithoutSendingIt()
+    {
+        var rule = CreateRule();
+        var request = CreateTestRequest(rule) with { FirstAttempt = _startTime.AddHours(-30), NextAttempt = _startTime.AddHours(-29) };
+        using var directory = new StorageDirectory(request);
+        SetupSuccessfulAttempt(request, rule);
+        StopAtDelay(1);
+
+        await CreateServiceWithRealStorage(directory).ExecuteAsync(_cts.Token);
+
+        VerifyAttempts(request, Times.Never());
+        directory.ReadRequests().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task ProcessPendingAsync_WhenExpiryIsShorterThanFirstDelay_ShouldStillMakeTheAttempt()
+    {
+        var rule = CreateRule() with { Retry = RuleRetry.Create(allow: true, expiry: TimeSpan.FromSeconds(10)) };
+        var request = CreateTestRequest(rule) with { FirstAttempt = _startTime.AddSeconds(-31), NextAttempt = _startTime.AddSeconds(-1) };
+        _storageMock.Setup(x => x.GetRequestsDue(It.IsAny<DateTimeOffset>())).Returns([request]);
+        _forwardingServiceMock.Setup(x => x.FindLocalRule(request.Rule.Method, request.Rule.Event)).Returns(rule);
+        SetupSuccessfulAttempt(request, rule);
+
+        await _service.ProcessPendingAsync(_startTime, CancellationToken.None);
+
+        VerifyAttempts(request, Times.Once());
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WhenStorageIsUnreadable_ShouldWaitAndTryAgain()
+    {
+        var rule = CreateRule();
+        var request = CreateTestRequest(rule);
+        using var directory = new StorageDirectory(request);
+        var validContent = File.ReadAllText(directory.StorageFile);
+        File.WriteAllText(directory.StorageFile, "[{");
+        SetupSuccessfulAttempt(request, rule);
+        var delays = StopAtDelay(2, onDelay: _ => File.WriteAllText(directory.StorageFile, validContent));
+
+        await CreateServiceWithRealStorage(directory).ExecuteAsync(_cts.Token);
+
+        delays[0].ShouldBe(Constants.RetryIntervalMin);
+        VerifyAttempts(request, Times.Once());
+    }
+
+    private List<TimeSpan> StopAtDelay(int count, Action<TimeSpan>? onDelay = null)
+    {
+        var delays = new List<TimeSpan>();
+        _delayServiceMock.Setup(d => d.DelayAsync(It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .Callback<TimeSpan, CancellationToken>((delay, _) =>
+            {
+                delays.Add(delay);
+                if (delays.Count >= count) _cts.Cancel();
+                else onDelay?.Invoke(delay);
+            })
+            .Returns(Task.CompletedTask);
+        return delays;
+    }
+
+    private void SetupSuccessfulAttempt(FailedRequest request, ForwardingRule rule) =>
+        _forwardingServiceMock.Setup(x => x.ProcessPostEvent(request.Rule.Event, It.IsAny<string>(), request.RequestBody, It.IsAny<IDictionary<string, string>>(), request.IsCallerBody))
+            .ReturnsAsync(() => new HttpResponseRuleResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK), rule));
+
+    private void VerifyAttempts(FailedRequest request, Times times) =>
+        _forwardingServiceMock.Verify(x => x.ProcessPostEvent(request.Rule.Event, It.IsAny<string>(), request.RequestBody, It.IsAny<IDictionary<string, string>>(), request.IsCallerBody), times);
+
+    private TestableRetryBackgroundService CreateServiceWithRealStorage(StorageDirectory directory) => new(
+        new FailedRequestStorage(directory.Configuration, _clockMock.Object, Mock.Of<ILogger<FailedRequestStorage>>()),
+        _forwardingServiceMock.Object, _clockMock.Object, _delayServiceMock.Object, _loggerMock.Object, _configMock.Object);
+
+    // A storage directory that an earlier run of the app left behind
+    private sealed class StorageDirectory : IDisposable
+    {
+        private readonly string _path = Directory.CreateTempSubdirectory("http_forwarder_test_").FullName;
+
+        public StorageDirectory(params FailedRequest[] requests)
+        {
+            Configuration = new ConfigurationBuilder().AddInMemoryCollection([new(Constants.STORAGE_DIR_PATH, _path)]).Build();
+            File.WriteAllText(StorageFile, JsonUtils.Serialize(requests, true));
+        }
+
+        public IConfiguration Configuration { get; }
+        public string StorageFile => Path.Combine(_path, "storage.json");
+        public List<FailedRequest> ReadRequests() => JsonUtils.Deserialize<List<FailedRequest>>(File.ReadAllText(StorageFile))!;
+        public void Dispose() => Directory.Delete(_path, recursive: true);
+    }
+
     private void SetupThrowingAttempt(FailedRequest request, ForwardingRule rule, Exception exception)
     {
         _storageMock.Setup(x => x.GetRequestsDue(It.IsAny<DateTimeOffset>())).Returns([request]);
