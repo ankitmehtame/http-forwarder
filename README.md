@@ -188,6 +188,8 @@ Enabling Retries: To enable retries for a specific rule, add the `"retry": { }` 
 
 How it Works: When a forwarded request fails with a server error, it is saved to the storage volume. A background service will automatically retry the request using an exponential backoff strategy. A retry that gets no response, for example because the connection is refused or times out, is delayed in the same way. After a restart, the app retries the saved requests that have not expired.
 
+Full disk: If the app cannot save the outcome of an attempt, it keeps the outcome in memory, does not send that request again, and tries to save every 30 seconds. If the app restarts before the outcome is saved, it sends the request again, so a delivered request can then arrive twice.
+
 Expiry: Failed requests will be retried for up to 24 hours by default. You can customize this by setting the expiry property (e.g., "expiry": "12:00:00" for 12 hours), however it is limited to a max of 24 hours. If a request cannot be successfully forwarded within this period, it will be discarded.
 
 Success/Failure: If a retry attempt is successful, the request is removed from the queue. If it fails with a client error (HTTP 4xx), it is also removed, as these errors are not typically resolved by retrying.

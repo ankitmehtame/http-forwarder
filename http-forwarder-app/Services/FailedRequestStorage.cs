@@ -29,7 +29,7 @@ public class FailedRequestStorage : IFailedRequestStorage, IDisposable
         }
         _storageFile = configuration.GetStorageFilePath();
         _logger = logger;
-        RestrictExistingFiles();
+        CleanUpExistingFiles(storageDir);
     }
 
     public int StorageHash => _storageHash;
@@ -159,7 +159,8 @@ public class FailedRequestStorage : IFailedRequestStorage, IDisposable
             File.Delete(archivePath);
             return;
         }
-        if (archive is null || _clock.UtcNow >= archive.FirstAttempt.Add(Constants.RetryExpiry))
+        // A time far in the future can only come from a damaged file
+        if (archive is null || (_clock.UtcNow - archive.FirstAttempt).Duration() >= Constants.RetryExpiry)
         {
             _logger.LogInformation("Removing archive {archiveFile} as it has expired", Path.GetFileName(archivePath));
             File.Delete(archivePath);
@@ -183,19 +184,24 @@ public class FailedRequestStorage : IFailedRequestStorage, IDisposable
         }
     }
 
-    // Older versions created these files with the default mode, which other users can read.
-    private void RestrictExistingFiles()
+    // Older versions created files with the default mode, which other users can read. A crash can leave a temporary file.
+    private void CleanUpExistingFiles(string storageDir)
     {
-        foreach (var path in _configuration.GetArchiveFilePaths().Append(_storageFile).Where(File.Exists))
+        var tempFiles = new[] { "storage.json", "archive-*.json" }
+            .SelectMany(pattern => Directory.GetFiles(storageDir, pattern + PrivateFile.TempSuffix));
+        foreach (var path in tempFiles) TryChangeFile(path, File.Delete);
+        foreach (var path in _configuration.GetArchiveFilePaths().Append(_storageFile).Where(File.Exists)) TryChangeFile(path, PrivateFile.Restrict);
+    }
+
+    private void TryChangeFile(string path, Action<string> change)
+    {
+        try
         {
-            try
-            {
-                PrivateFile.Restrict(path);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                _logger.LogWarning(ex, "Unable to restrict access to {file}", Path.GetFileName(path));
-            }
+            change(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Unable to restrict access to {file} or delete it", Path.GetFileName(path));
         }
     }
 

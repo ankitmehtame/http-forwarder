@@ -3,6 +3,8 @@ namespace http_forwarder_app.Core;
 /// <summary>Files that only the app's user can read or write. Windows has no file modes, so there they get the directory's permissions.</summary>
 public static class PrivateFile
 {
+    public const string TempSuffix = ".tmp";
+
     private const UnixFileMode OwnerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite;
 
     /// <summary>
@@ -11,16 +13,25 @@ public static class PrivateFile
     /// </summary>
     public static void WriteAllText(string path, string content)
     {
-        var tempPath = path + ".tmp";
+        var tempPath = path + TempSuffix;
         // The mode applies only when the file is created, so remove what an interrupted write left.
         File.Delete(tempPath);
         var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
         if (!OperatingSystem.IsWindows()) options.UnixCreateMode = OwnerOnly;
-        using (var writer = new StreamWriter(tempPath, options))
+        try
         {
-            writer.Write(content);
+            using (var writer = new StreamWriter(tempPath, options))
+            {
+                writer.Write(content);
+            }
+            File.Move(tempPath, path, overwrite: true);
         }
-        File.Move(tempPath, path, overwrite: true);
+        catch
+        {
+            // It can hold part of a request
+            File.Delete(tempPath);
+            throw;
+        }
     }
 
     public static void Restrict(string path)

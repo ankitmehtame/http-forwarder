@@ -205,6 +205,22 @@ public class FailedRequestStorageTests : IDisposable
         _storage.Remove(request.Id);
 
         _storage.GetAllRequests().ShouldBeEmpty();
+        Directory.GetFiles(_storageDir, "*.tmp").ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void RemoveExpiredArchives_WhenOneArchiveHasAnImpossibleDate_ShouldRemoveAll()
+    {
+        var damaged = CreateTestRequest() with { FirstAttempt = DateTimeOffset.MaxValue };
+        var expired = CreateTestRequest() with { FirstAttempt = _startTime - Constants.RetryExpiry };
+        foreach (var request in new[] { damaged, expired })
+        {
+            File.WriteAllText(Path.Combine(_storageDir, $"archive-{request.Id}.json"), JsonUtils.Serialize(request, true));
+        }
+
+        _storage.RemoveExpiredArchives();
+
+        Directory.GetFiles(_storageDir, "archive-*").ShouldBeEmpty();
     }
 
     [Fact]
@@ -246,6 +262,8 @@ public class FailedRequestStorageTests : IDisposable
         if (OperatingSystem.IsWindows()) return;
         const UnixFileMode ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite;
         var archive = Path.Combine(_storageDir, $"archive-{Guid.NewGuid()}.json");
+        File.WriteAllText(_testFilePath + ".tmp", "partial");
+        File.WriteAllText(archive + ".tmp", "partial");
         foreach (var file in new[] { _testFilePath, archive })
         {
             File.WriteAllText(file, "[]");
@@ -257,6 +275,7 @@ public class FailedRequestStorageTests : IDisposable
 
         File.GetUnixFileMode(_testFilePath).ShouldBe(ownerOnly);
         File.GetUnixFileMode(archive).ShouldBe(ownerOnly);
+        Directory.GetFiles(_storageDir, "*.tmp").ShouldBeEmpty();
     }
 
     [Fact]

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Internal;
 using http_forwarder_app.Models;
@@ -18,6 +19,9 @@ public class RetryBackgroundService : BackgroundService
     private readonly ILogger<RetryBackgroundService> _logger;
     private readonly int _maxConcurrency;
     private readonly bool _backgroundMonitoringEnabled;
+
+    // Attempts whose outcome could not be saved, for example because the disk is full. Null means that the request must be removed.
+    private readonly ConcurrentDictionary<Guid, FailedRequest?> _unsavedOutcomes = new();
 
     private CancellationTokenSource _waitTokenSource;
 
@@ -40,117 +44,90 @@ public class RetryBackgroundService : BackgroundService
         _waitTokenSource = new CancellationTokenSource();
     }
 
-    /// <summary>Makes one attempt. Returns false if the outcome could not be saved, which leaves the request due.</summary>
+    /// <summary>
+    /// Makes one attempt and saves its outcome. If an earlier outcome is not saved yet, saves that one instead of sending
+    /// the request again. Returns false if the outcome could not be saved, which leaves the request due.
+    /// </summary>
     private async Task<bool> ProcessRequestAsync(FailedRequest request, CancellationToken stoppingToken)
     {
-        if (IsStale(request))
+        if (!_unsavedOutcomes.TryGetValue(request.Id, out var next))
         {
-            _logger.LogInformation("Removing request {requestId} with event {eventName} from storage without another attempt as it has expired", request.Id, request.Rule.Event);
-            return TrySaveOutcome(request, () => _storage.Remove(request.Id));
-        }
-
-        OneOf<HttpResponseRuleResult, NoMatchingRuleResult, NoBodyRuleResult, RemoteRuleFoundResult> result;
-        try
-        {
-            result = await ProcessStoredRequestAsync(request);
-        }
-        catch (Exception ex)
-        {
-            if (stoppingToken.IsCancellationRequested)
+            try
             {
-                _logger.LogInformation("Retry attempt for request {requestId} was interrupted by shutdown and is not counted", request.Id);
-                return true;
+                next = GetNextAttempt(request, await ProcessStoredRequestAsync(request));
             }
-            _logger.LogError(ex, "Retry attempt failed for request {RequestId}", request.Id);
-            return TrySaveOutcome(request, () => HandleException(request));
+            catch (Exception ex)
+            {
+                if (stoppingToken.IsCancellationRequested)
+                {
+                    _logger.LogInformation("Retry attempt for request {requestId} was interrupted by shutdown and is not counted", request.Id);
+                    return true;
+                }
+                _logger.LogError(ex, "Retry attempt failed for request {RequestId}", request.Id);
+                next = GetNextAttempt(request, FindRetry(request));
+            }
         }
-        return TrySaveOutcome(request, () => HandleResult(request, result));
+        return SaveOutcome(request.Id, next);
     }
 
-    // An attempt that is due at the expiry can start slightly late, so allow a margin after its planned time.
-    private bool IsStale(FailedRequest request)
-    {
-        var retry = _forwardingService.FindLocalRule(request.Rule.Method, request.Rule.Event)?.Retry ?? RuleRetry.AllowedDefault;
-        var expiry = request.FirstAttempt.Add(GetValidExpiry(retry));
-        var lastStart = expiry > request.NextAttempt ? expiry : request.NextAttempt;
-        return _clock.UtcNow > lastStart.Add(Constants.RetryIntervalMin);
-    }
-
-    // An error here must not count as a failed attempt, because the backend may have accepted the request.
-    private bool TrySaveOutcome(FailedRequest request, Action save)
+    /// <summary>Stores the next attempt, or removes the request if there is none. Returns false if that failed.</summary>
+    private bool SaveOutcome(Guid requestId, FailedRequest? next)
     {
         try
         {
-            save();
+            if (next is null) _storage.Remove(requestId);
+            else _storage.Store(next);
+            _unsavedOutcomes.TryRemove(requestId, out _);
             return true;
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Unable to save the retry outcome for request {requestId}", request.Id);
+            _logger.LogError(ex, "Unable to save the retry outcome for request {requestId}. It will not be sent again until the outcome is saved", requestId);
+            _unsavedOutcomes[requestId] = next;
             return false;
         }
     }
 
-    private void HandleException(FailedRequest request)
-    {
-        var retry = _forwardingService.FindLocalRule(request.Rule.Method, request.Rule.Event)?.Retry ?? RuleRetry.AllowedDefault;
-        if (retry.Allow)
-        {
-            UpdateStorageRequest(request, retry);
-        }
-        else
-        {
-            _logger.LogInformation("Removing request {requestId} with event {eventName} from storage as its rule no longer allows retries", request.Id, request.Rule.Event);
-            _storage.Remove(request.Id);
-        }
-    }
+    private RuleRetry FindRetry(FailedRequest request) =>
+        _forwardingService.FindLocalRule(request.Rule.Method, request.Rule.Event)?.Retry ?? RuleRetry.AllowedDefault;
 
-    private void HandleResult(FailedRequest request, OneOf<HttpResponseRuleResult, NoMatchingRuleResult, NoBodyRuleResult, RemoteRuleFoundResult> result)
+    // An attempt that is due at the expiry can start slightly late, so allow a margin after its planned time.
+    private bool ExpiredBeforeStartup(FailedRequest request, DateTimeOffset startupTime) =>
+        startupTime - request.FirstAttempt > GetValidExpiry(FindRetry(request)) + Constants.RetryIntervalMin
+        && startupTime - request.NextAttempt > Constants.RetryIntervalMin;
+
+    /// <summary>Returns the request to store for the next attempt, or null if it must be removed.</summary>
+    private FailedRequest? GetNextAttempt(FailedRequest request, OneOf<HttpResponseRuleResult, NoMatchingRuleResult, NoBodyRuleResult, RemoteRuleFoundResult> result)
     {
-        result.Switch(
+        return result.Match(
             ruleResult =>
             {
                 using var response = ruleResult.Response;
-                if (response.IsSuccessStatusCode)
-                {
-                    // Remove request from storage if successful
-                    _storage.Remove(request.Id);
-                }
-                else if (response.IsServerError() && ruleResult.Rule.Retry.Allow)
-                {
-                    // Try again
-                    UpdateStorageRequest(request, ruleResult.Rule.Retry);
-                }
-                else
-                {
-                    // Failure - won't be retried
-                    _logger.LogInformation("Request {requestId} for event {eventName} failed with status {statusCode}, but is not a server error. Hence, will be removed from storage",
-                        request.Id,
-                        request.Rule.Event,
-                        response.StatusCode);
-                    _storage.Remove(request.Id);
-                }
+                if (response.IsSuccessStatusCode) return null;
+                if (response.IsServerError()) return GetNextAttempt(request, ruleResult.Rule.Retry);
+                _logger.LogInformation("Request {requestId} for event {eventName} failed with status {statusCode}, but is not a server error. Hence, will be removed from storage",
+                    request.Id,
+                    request.Rule.Event,
+                    response.StatusCode);
+                return null;
             },
             noRule =>
             {
-                // Invalid request - won't be retried
                 _logger.LogInformation("Removing request {requestId} with event {eventName} from storage as there is no matching rule", request.Id, request.Rule.Event);
-                _storage.Remove(request.Id);
+                return null;
             },
             noBody =>
             {
-                // Invalid request - won't be retried
                 _logger.LogInformation("Removing request {requestId} with event {eventName} from storage as there is no body", request.Id, request.Rule.Event);
-                _storage.Remove(request.Id);
+                return null;
             },
             remoteRule =>
             {
-                // Invalid request - won't be retried
                 _logger.LogInformation("Removing request {requestId} with event {eventName} from storage as it is a remote rule with tags [{tags}]",
                     request.Id,
                     request.Rule.Event,
                     string.Join(", ", remoteRule.RemoteRule.Tags));
-                _storage.Remove(request.Id);
+                return (FailedRequest?)null;
             }
         );
     }
@@ -172,8 +149,14 @@ public class RetryBackgroundService : BackgroundService
         }
     }
 
-    private void UpdateStorageRequest(FailedRequest request, RuleRetry retry)
+    private FailedRequest? GetNextAttempt(FailedRequest request, RuleRetry retry)
     {
+        if (!retry.Allow)
+        {
+            _logger.LogInformation("Removing request {requestId} with event {eventName} from storage as its rule does not allow retries", request.Id, request.Rule.Event);
+            return null;
+        }
+
         // Update retry information
         var now = _clock.UtcNow;
         var nextAttempt = request with
@@ -183,24 +166,43 @@ public class RetryBackgroundService : BackgroundService
             NextAttempt = now.Add(request.AttemptCount.CalculateExponentialDelay(Constants.RetryIntervalMin, Constants.RetryIntervalMax))
         };
 
-        if (nextAttempt.NextAttempt > request.FirstAttempt.Add(GetValidExpiry(retry)))
+        if (nextAttempt.NextAttempt - request.FirstAttempt > GetValidExpiry(retry))
         {
             _logger.LogInformation("Removing request {requestId} with event {eventName} after {attempts} attempts from storage as it has expired", request.Id, request.Rule.Event, request.AttemptCount);
-            _storage.Remove(request.Id);
+            return null;
         }
-        else
-        {
-            _logger.LogInformation("Re-adding request {requestId} with event {eventName} to storage for attempt {attempts} to be executed at {attemptTime}", request.Id, request.Rule.Event, nextAttempt.AttemptCount, nextAttempt.NextAttempt);
-            _storage.Store(nextAttempt);
-        }
+        _logger.LogInformation("Re-adding request {requestId} with event {eventName} to storage for attempt {attempts} to be executed at {attemptTime}", request.Id, request.Rule.Event, nextAttempt.AttemptCount, nextAttempt.NextAttempt);
+        return nextAttempt;
     }
 
-    /// <summary>Loads and processes all pending requests once. Returns false if any outcome could not be saved.</summary>
-    protected async Task<bool> ProcessPendingAsync(DateTimeOffset asOf, CancellationToken stoppingToken)
+    /// <summary>
+    /// Loads and processes all pending requests once. Returns false if any outcome could not be saved.
+    /// At startup, requests that expired while the app was down are removed without another attempt. While the app runs,
+    /// a request that is due is always sent, even if slow backends made it wait past its expiry.
+    /// </summary>
+    protected async Task<bool> ProcessPendingAsync(DateTimeOffset asOf, CancellationToken stoppingToken, bool isStartup = false)
     {
         var allSaved = true;
-        var pendingNow = _storage.GetRequestsDue(asOf);
-        if (pendingNow.Any())
+        var pendingNow = new List<FailedRequest>();
+        foreach (var request in _storage.GetRequestsDue(asOf))
+        {
+            if (request.Rule?.Method is null || request.Rule.Event is null)
+            {
+                _logger.LogWarning("Removing request {requestId} from storage as it has no rule method or event", request.Id);
+                allSaved &= SaveOutcome(request.Id, next: null);
+            }
+            else if (isStartup && ExpiredBeforeStartup(request, asOf))
+            {
+                _logger.LogInformation("Removing request {requestId} with event {eventName} from storage without another attempt as it has expired", request.Id, request.Rule.Event);
+                allSaved &= SaveOutcome(request.Id, next: null);
+            }
+            else
+            {
+                pendingNow.Add(request);
+            }
+        }
+
+        if (pendingNow.Count > 0)
         {
             var parallelOptions = new ParallelOptions
             {
@@ -233,6 +235,7 @@ public class RetryBackgroundService : BackgroundService
         int currentHash = 0;
         // The first pass must read the storage, because it can hold requests from before a restart.
         var forceProcessing = true;
+        var isStartup = true;
         _storage.StorageUpdated -= OnStorageUpdated;
         _storage.StorageUpdated += OnStorageUpdated;
 
@@ -253,7 +256,8 @@ public class RetryBackgroundService : BackgroundService
                 // Storage has changed or next attempt is due, process any requests that are due now
                 try
                 {
-                    forceProcessing = !await ProcessPendingAsync(executionTime, stoppingToken);
+                    forceProcessing = !await ProcessPendingAsync(executionTime, stoppingToken, isStartup);
+                    isStartup = false;
 
                     // Get all requests to compute the nearest NextAttempt in the future
                     var notDue = _storage.GetAllRequests();

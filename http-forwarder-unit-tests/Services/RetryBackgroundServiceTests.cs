@@ -312,43 +312,67 @@ public class RetryBackgroundServiceTests
         _storageMock.Verify(x => x.Remove(It.IsAny<Guid>()), Times.Never);
     }
 
-    [Fact]
-    public async Task ExecuteAsync_WhenOutcomeCannotBeSaved_ShouldWaitBeforeNextAttempt()
+    [Theory]
+    [InlineData(System.Net.HttpStatusCode.OK)]
+    [InlineData(System.Net.HttpStatusCode.ServiceUnavailable)]
+    public async Task ExecuteAsync_WhenOutcomeCannotBeSaved_ShouldSaveItLaterWithoutSendingAgain(System.Net.HttpStatusCode status)
     {
         var rule = CreateRule();
         var request = CreateTestRequest(rule);
-        SetupThrowingAttempt(request, rule, new HttpRequestException("Connection refused"));
-        _storageMock.Setup(x => x.GetAllRequests()).Returns([request]);
-        _storageMock.Setup(x => x.StorageHash).Returns(1);
-        _storageMock.Setup(x => x.Store(It.IsAny<FailedRequest>())).Throws(new IOException("No space left on device"));
-        var delays = new List<TimeSpan>();
-        _delayServiceMock.Setup(d => d.DelayAsync(It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
-            .Callback<TimeSpan, CancellationToken>((delay, _) =>
-            {
-                delays.Add(delay);
-                if (delays.Count == 2) _cts.Cancel();
-            })
-            .Returns(Task.CompletedTask);
+        using var directory = new StorageDirectory(request);
+        SetupAttempt(request, rule, status);
+        // A directory with the name of the temporary file makes every write fail
+        var blocker = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(directory.StorageFile)!, "storage.json.tmp"));
+        var passes = 0;
+        var delays = StopAtDelay(4, onDelay: _ =>
+        {
+            directory.ReadRequests().Single().AttemptCount.ShouldBe(request.AttemptCount);
+            if (++passes == 3) blocker.Delete();
+        });
 
-        await _service.ExecuteAsync(_cts.Token);
+        await CreateServiceWithRealStorage(directory).ExecuteAsync(_cts.Token);
 
-        delays.ShouldBe([Constants.RetryIntervalMin, Constants.RetryIntervalMin]);
-        _storageMock.Verify(x => x.Store(It.IsAny<FailedRequest>()), Times.Exactly(2));
+        delays.Take(3).ShouldAllBe(delay => delay == Constants.RetryIntervalMin);
+        VerifyAttempts(request, Times.Once());
+        if (status == System.Net.HttpStatusCode.OK) directory.ReadRequests().ShouldBeEmpty();
+        else directory.ReadRequests().Single().AttemptCount.ShouldBe(request.AttemptCount + 1);
     }
 
     [Fact]
-    public async Task ProcessPendingAsync_WhenDeliveredRequestCannotBeRemoved_ShouldNotStoreItAgain()
+    public async Task ExecuteAsync_WhenRequestWaitsForWorkerPastExpiry_ShouldStillSendIt()
     {
         var rule = CreateRule();
+        var first = CreateTestRequest(rule);
+        var second = CreateTestRequest(rule) with { RequestBody = "second", FirstAttempt = _startTime - Constants.RetryExpiry, NextAttempt = _startTime };
+        using var directory = new StorageDirectory(first, second);
+        SetupSuccessfulAttempt(second, rule);
+        _forwardingServiceMock.Setup(x => x.ProcessPostEvent(first.Rule.Event, It.IsAny<string>(), first.RequestBody, It.IsAny<IDictionary<string, string>>(), first.IsCallerBody))
+            .ReturnsAsync(() =>
+            {
+                _clockMock.Setup(x => x.UtcNow).Returns(_startTime.AddMinutes(2));
+                return new HttpResponseRuleResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK), rule);
+            });
+        StopAtDelay(1);
+
+        await CreateServiceWithRealStorage(directory).ExecuteAsync(_cts.Token);
+
+        VerifyAttempts(second, Times.Once());
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WhenRequestHasNoRule_ShouldRemoveItAndProcessTheOthers()
+    {
+        var rule = CreateRule();
+        var damaged = CreateTestRequest(rule) with { Rule = null! };
         var request = CreateTestRequest(rule);
-        _storageMock.Setup(x => x.GetRequestsDue(It.IsAny<DateTimeOffset>())).Returns([request]);
-        _storageMock.Setup(x => x.Remove(request.Id)).Throws(new IOException("No space left on device"));
-        _forwardingServiceMock.Setup(x => x.ProcessPostEvent(request.Rule.Event, It.IsAny<string>(), request.RequestBody, request.RequestHeaders, request.IsCallerBody))
-            .ReturnsAsync(new HttpResponseRuleResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK), rule));
+        using var directory = new StorageDirectory(damaged, request);
+        SetupSuccessfulAttempt(request, rule);
+        StopAtDelay(1);
 
-        await _service.ProcessPendingAsync(_startTime, CancellationToken.None);
+        await CreateServiceWithRealStorage(directory).ExecuteAsync(_cts.Token);
 
-        _storageMock.Verify(x => x.Store(It.IsAny<FailedRequest>()), Times.Never);
+        VerifyAttempts(request, Times.Once());
+        directory.ReadRequests().ShouldBeEmpty();
     }
 
     [Fact]
@@ -401,15 +425,17 @@ public class RetryBackgroundServiceTests
     }
 
     [Fact]
-    public async Task ProcessPendingAsync_WhenExpiryIsShorterThanFirstDelay_ShouldStillMakeTheAttempt()
+    public async Task ExecuteAsync_WhenExpiryIsShorterThanFirstDelay_ShouldStillMakeTheAttempt()
     {
         var rule = CreateRule() with { Retry = RuleRetry.Create(allow: true, expiry: TimeSpan.FromSeconds(10)) };
         var request = CreateTestRequest(rule) with { FirstAttempt = _startTime.AddSeconds(-31), NextAttempt = _startTime.AddSeconds(-1) };
-        _storageMock.Setup(x => x.GetRequestsDue(It.IsAny<DateTimeOffset>())).Returns([request]);
+        using var directory = new StorageDirectory(request);
         _forwardingServiceMock.Setup(x => x.FindLocalRule(request.Rule.Method, request.Rule.Event)).Returns(rule);
         SetupSuccessfulAttempt(request, rule);
 
-        await _service.ProcessPendingAsync(_startTime, CancellationToken.None);
+        StopAtDelay(1);
+
+        await CreateServiceWithRealStorage(directory).ExecuteAsync(_cts.Token);
 
         VerifyAttempts(request, Times.Once());
     }
@@ -445,9 +471,11 @@ public class RetryBackgroundServiceTests
         return delays;
     }
 
-    private void SetupSuccessfulAttempt(FailedRequest request, ForwardingRule rule) =>
+    private void SetupSuccessfulAttempt(FailedRequest request, ForwardingRule rule) => SetupAttempt(request, rule, System.Net.HttpStatusCode.OK);
+
+    private void SetupAttempt(FailedRequest request, ForwardingRule rule, System.Net.HttpStatusCode status) =>
         _forwardingServiceMock.Setup(x => x.ProcessPostEvent(request.Rule.Event, It.IsAny<string>(), request.RequestBody, It.IsAny<IDictionary<string, string>>(), request.IsCallerBody))
-            .ReturnsAsync(() => new HttpResponseRuleResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK), rule));
+            .ReturnsAsync(() => new HttpResponseRuleResult(new HttpResponseMessage(status), rule));
 
     private void VerifyAttempts(FailedRequest request, Times times) =>
         _forwardingServiceMock.Verify(x => x.ProcessPostEvent(request.Rule.Event, It.IsAny<string>(), request.RequestBody, It.IsAny<IDictionary<string, string>>(), request.IsCallerBody), times);
@@ -524,7 +552,7 @@ public class RetryBackgroundServiceTests
         }
         public new Task ExecuteAsync(CancellationToken stoppingToken) => base.ExecuteAsync(stoppingToken);
 
-        public new Task ProcessPendingAsync(DateTimeOffset asOf, CancellationToken stoppingToken) => base.ProcessPendingAsync(asOf, stoppingToken);
+        public Task ProcessPendingAsync(DateTimeOffset asOf, CancellationToken stoppingToken) => base.ProcessPendingAsync(asOf, stoppingToken);
     }
 
     [Fact]
