@@ -466,15 +466,16 @@ public class RetryBackgroundServiceTests
     {
         var rule = CreateRule();
         var request = CreateTestRequest(rule);
-        using var directory = new StorageDirectory(request);
+        _storageMock.Setup(x => x.GetRequestsDue(It.IsAny<DateTimeOffset>())).Returns([request]);
+        _storageMock.Setup(x => x.GetAllRequests()).Returns([]);
         SetupSuccessfulAttempt(request, rule);
         StopAtDelay(1);
         using var started = new CancellationTokenSource();
         _lifetimeMock.Setup(x => x.ApplicationStarted).Returns(started.Token);
 
-        var execution = CreateServiceWithRealStorage(directory).ExecuteAsync(_cts.Token);
-        VerifyAttempts(request, Times.Never());
-        execution.IsCompleted.ShouldBeFalse();
+        // Without the wait, this call reads the storage before it returns
+        var execution = _service.ExecuteAsync(_cts.Token);
+        _storageMock.Verify(x => x.GetRequestsDue(It.IsAny<DateTimeOffset>()), Times.Never);
         started.Cancel();
         await execution.WaitAsync(TimeSpan.FromSeconds(10));
 
