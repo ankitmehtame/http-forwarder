@@ -7,7 +7,7 @@
 - Focused project tests: `dotnet test http-forwarder-unit-tests/http-forwarder-unit-tests.csproj` or `dotnet test http-forwarder-acceptance-tests/http-forwarder-acceptance-tests.csproj`.
 - Focused single test: `dotnet test http-forwarder-unit-tests/http-forwarder-unit-tests.csproj --filter FullyQualifiedName~ForwardingRuleTests`.
 - Build a local Docker image with near-CI version metadata via `./build-local-docker.sh`; plain `docker build .` falls back to `0.0.0-local` because `.git` is excluded from the Docker context.
-- `Dockerfile` publishes the ASP.NET Core forwarder app; `Dockerfile.cloudfunction` publishes only `http-forwarder-app-function` for the Cloud Function host and is not used by the current GitHub Actions workflow.
+- `Dockerfile` publishes the ASP.NET Core forwarder app; `Dockerfile.cloudfunction` publishes only `http-forwarder-app-function` for the Cloud Function host and is built by a Google Cloud Build trigger, not by GitHub Actions.
 
 ## Project Shape
 - Main ASP.NET Core app entrypoint is `http-forwarder-app/Program.cs`; forwarding routes are in `http-forwarder-app/Controllers/ForwardingController.cs` under `/forward/{eventName}` and `/api/forward/{eventName}`.
@@ -39,7 +39,8 @@
 - Nullable reference types and implicit usings are enabled across projects.
 
 ## CI And Containers
-- GitHub Actions uses .NET SDK `10.0`, runs Release build/tests, then builds multi-arch GHCR images with Buildx.
+- GitHub Actions uses .NET SDK `11.0`, runs Release build/tests, then builds multi-arch GHCR images with Buildx.
 - Main/master image tags are semver plus `latest`; other branches get `rc-` tags.
 - `.dockerignore` intentionally excludes `.git`; keep Docker version metadata supplied via build args or `build-local-docker.sh`.
-- No separate CI/CD workflow for `Dockerfile.cloudfunction` exists in this repo; if changing it, verify manually with `docker build -f Dockerfile.cloudfunction .`.
+- A Google Cloud Build trigger, configured in Google Cloud and not in this repo, builds `Dockerfile.cloudfunction` on each push to `main` and deploys it to Cloud Run. Merging to `main` therefore updates the live Cloud Function.
+- Pull request checks do not build `Dockerfile.cloudfunction`. If a change affects it, verify manually with `docker build -f Dockerfile.cloudfunction .` before merging. After merging, check the Cloud Build result on the merge commit.
