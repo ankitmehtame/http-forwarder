@@ -197,8 +197,8 @@ Success/Failure: If a retry attempt is successful, the request is removed from t
 ### What is stored
 - `storage.json` holds each pending request with its body, the caller's headers and the backend's last error response, in plain text. The retry needs the body and headers.
 - `archive-<id>.json` is written when a request leaves the queue. It holds the ID, event, method, times of the first and last saved attempts, saved attempt count and body size. It does not hold the body, the headers or the error.
-- The app deletes an archive 24 hours after the request's first attempt. It checks at startup and then every hour, also when `RETRY_BACKGROUND_MONITORING_ENABLED` is `false`.
-- On Linux and macOS, only the app's user can read these files (mode `0600`). At startup, the app also sets this mode on files from older versions. Archives from older versions keep the body and headers until they expire.
+- An archive expires 24 hours after the request's first attempt. The app deletes expired archives at startup and then every hour, so an archive can stay for up to an hour after it expires. This also runs when `RETRY_BACKGROUND_MONITORING_ENABLED` is `false`.
+- On Linux and macOS, only the app's user can read these files (mode `0600`). At startup, the app also sets this mode on files from older versions. Archives from older versions keep the body and headers until the app deletes them.
 
 ## Notes and troubleshooting
 - Ensure the container/network can reach the private target (firewalls, VPNs, and Docker network settings can block access).

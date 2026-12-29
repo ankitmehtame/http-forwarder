@@ -17,6 +17,7 @@ public class RetryBackgroundService : BackgroundService
     private readonly ITimeDelayService _timeDelayService;
     private readonly ISystemClock _clock;
     private readonly ILogger<RetryBackgroundService> _logger;
+    private readonly IHostApplicationLifetime _lifetime;
     private readonly int _maxConcurrency;
     private readonly bool _backgroundMonitoringEnabled;
 
@@ -32,13 +33,15 @@ public class RetryBackgroundService : BackgroundService
         ISystemClock clock,
         ITimeDelayService timeDelayService,
         ILogger<RetryBackgroundService> logger,
-        IConfiguration configuration)
+        IConfiguration configuration,
+        IHostApplicationLifetime lifetime)
     {
         _storage = storage;
         _timeDelayService = timeDelayService;
         _forwardingService = forwardingService;
         _clock = clock;
         _logger = logger;
+        _lifetime = lifetime;
         _maxConcurrency = configuration.GetRetryMaxConcurrency();
         _backgroundMonitoringEnabled = configuration.IsRetryBackgroundMonitoringEnabled();
         _waitTokenSource = new CancellationTokenSource();
@@ -177,10 +180,10 @@ public class RetryBackgroundService : BackgroundService
 
     /// <summary>
     /// Loads and processes all pending requests once. Returns false if any outcome could not be saved.
-    /// At startup, requests that expired while the app was down are removed without another attempt. While the app runs,
-    /// a request that is due is always sent, even if slow backends made it wait past its expiry.
+    /// If <paramref name="startupTime"/> is set, requests that had expired by then are removed without another attempt.
+    /// While the app runs, a request that is due is always sent, even if slow backends made it wait past its expiry.
     /// </summary>
-    protected async Task<bool> ProcessPendingAsync(DateTimeOffset asOf, CancellationToken stoppingToken, bool isStartup = false)
+    protected async Task<bool> ProcessPendingAsync(DateTimeOffset asOf, CancellationToken stoppingToken, DateTimeOffset? startupTime = null)
     {
         var allSaved = true;
         var pendingNow = new List<FailedRequest>();
@@ -191,7 +194,7 @@ public class RetryBackgroundService : BackgroundService
                 _logger.LogWarning("Removing request {requestId} from storage as it has no rule method or event", request.Id);
                 allSaved &= SaveOutcome(request.Id, next: null);
             }
-            else if (isStartup && ExpiredBeforeStartup(request, asOf))
+            else if (startupTime is { } startup && ExpiredBeforeStartup(request, startup))
             {
                 _logger.LogInformation("Removing request {requestId} with event {eventName} from storage without another attempt as it has expired", request.Id, request.Rule.Event);
                 allSaved &= SaveOutcome(request.Id, next: null);
@@ -223,6 +226,12 @@ public class RetryBackgroundService : BackgroundService
         _waitTokenSource.Cancel();
     }
 
+    private async Task WaitForApplicationStartedAsync(CancellationToken stoppingToken)
+    {
+        using var started = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.ApplicationStarted, stoppingToken);
+        await Task.Delay(Timeout.InfiniteTimeSpan, started.Token).IgnoreCancellation();
+    }
+
     private async Task RunAsync(CancellationToken stoppingToken)
     {
         if (!_backgroundMonitoringEnabled)
@@ -230,12 +239,16 @@ public class RetryBackgroundService : BackgroundService
             _logger.LogInformation("Retry background monitoring is not enabled");
             return;
         }
+        // Set until the first pass that can read the storage
+        DateTimeOffset? startupTime = _clock.UtcNow;
+        // Hosted services start before the web server listens, and a rule can target this app
+        await WaitForApplicationStartedAsync(stoppingToken);
+
         var maxWait = Constants.RetryIntervalMax;
         var nextAttempt = DateTimeOffset.MaxValue;
         int currentHash = 0;
         // The first pass must read the storage, because it can hold requests from before a restart.
         var forceProcessing = true;
-        var isStartup = true;
         _storage.StorageUpdated -= OnStorageUpdated;
         _storage.StorageUpdated += OnStorageUpdated;
 
@@ -256,8 +269,8 @@ public class RetryBackgroundService : BackgroundService
                 // Storage has changed or next attempt is due, process any requests that are due now
                 try
                 {
-                    forceProcessing = !await ProcessPendingAsync(executionTime, stoppingToken, isStartup);
-                    isStartup = false;
+                    forceProcessing = !await ProcessPendingAsync(executionTime, stoppingToken, startupTime);
+                    startupTime = null;
 
                     // Get all requests to compute the nearest NextAttempt in the future
                     var notDue = _storage.GetAllRequests();

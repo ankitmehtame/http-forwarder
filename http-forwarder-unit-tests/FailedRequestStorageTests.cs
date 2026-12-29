@@ -91,6 +91,15 @@ public class FailedRequestStorageTests : IDisposable
     }
 
     [Fact]
+    public void GetRequestsDue_ShouldSkipNullEntries()
+    {
+        var request = CreateTestRequest(_startTime);
+        File.WriteAllText(_testFilePath, $"[null, {JsonUtils.Serialize(request, true)}]");
+
+        _storage.GetRequestsDue().Single().Id.ShouldBe(request.Id);
+    }
+
+    [Fact]
     public void Remove_ShouldDeleteRequest()
     {
         // Arrange

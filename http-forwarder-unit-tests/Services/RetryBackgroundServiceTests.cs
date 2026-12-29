@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Internal;
 using Microsoft.Extensions.Logging;
 using Moq;
@@ -21,6 +22,7 @@ public class RetryBackgroundServiceTests
     private readonly TestableRetryBackgroundService _service;
     private readonly Mock<IConfiguration> _configMock;
     private readonly CancellationTokenSource _cts;
+    private readonly Mock<IHostApplicationLifetime> _lifetimeMock = new();
     private readonly DateTimeOffset _startTime;
 
 
@@ -36,6 +38,7 @@ public class RetryBackgroundServiceTests
         _startTime = DateTimeOffset.UtcNow;
 
         _clockMock.Setup(x => x.UtcNow).Returns(_startTime);
+        _lifetimeMock.Setup(x => x.ApplicationStarted).Returns(new CancellationToken(canceled: true));
         var configRetryPolicyMaxConcurrencyMock = new Mock<IConfigurationSection>(MockBehavior.Loose);
         configRetryPolicyMaxConcurrencyMock.Setup(x => x.Value).Returns("1");
         var configRetryBackgroundMonitoringEnabledMock = new Mock<IConfigurationSection>(MockBehavior.Loose);
@@ -51,7 +54,8 @@ public class RetryBackgroundServiceTests
             _clockMock.Object,
             _delayServiceMock.Object,
             _loggerMock.Object,
-            _configMock.Object);
+            _configMock.Object,
+            _lifetimeMock.Object);
     }
 
     [Fact]
@@ -457,6 +461,46 @@ public class RetryBackgroundServiceTests
         VerifyAttempts(request, Times.Once());
     }
 
+    [Fact]
+    public async Task ExecuteAsync_BeforeTheServerListens_ShouldNotSend()
+    {
+        var rule = CreateRule();
+        var request = CreateTestRequest(rule);
+        using var directory = new StorageDirectory(request);
+        SetupSuccessfulAttempt(request, rule);
+        StopAtDelay(1);
+        using var started = new CancellationTokenSource();
+        _lifetimeMock.Setup(x => x.ApplicationStarted).Returns(started.Token);
+
+        var execution = CreateServiceWithRealStorage(directory).ExecuteAsync(_cts.Token);
+        VerifyAttempts(request, Times.Never());
+        execution.IsCompleted.ShouldBeFalse();
+        started.Cancel();
+        await execution.WaitAsync(TimeSpan.FromSeconds(10));
+
+        VerifyAttempts(request, Times.Once());
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WhenRequestExpiresWhileStorageIsUnreadable_ShouldStillSendIt()
+    {
+        var rule = CreateRule();
+        var request = CreateTestRequest(rule) with { FirstAttempt = _startTime - Constants.RetryExpiry, NextAttempt = _startTime };
+        using var directory = new StorageDirectory(request);
+        var validContent = File.ReadAllText(directory.StorageFile);
+        File.WriteAllText(directory.StorageFile, "[{");
+        SetupSuccessfulAttempt(request, rule);
+        StopAtDelay(2, onDelay: _ =>
+        {
+            File.WriteAllText(directory.StorageFile, validContent);
+            _clockMock.Setup(x => x.UtcNow).Returns(_startTime.AddMinutes(5));
+        });
+
+        await CreateServiceWithRealStorage(directory).ExecuteAsync(_cts.Token);
+
+        VerifyAttempts(request, Times.Once());
+    }
+
     private List<TimeSpan> StopAtDelay(int count, Action<TimeSpan>? onDelay = null)
     {
         var delays = new List<TimeSpan>();
@@ -482,7 +526,7 @@ public class RetryBackgroundServiceTests
 
     private TestableRetryBackgroundService CreateServiceWithRealStorage(StorageDirectory directory) => new(
         new FailedRequestStorage(directory.Configuration, _clockMock.Object, Mock.Of<ILogger<FailedRequestStorage>>()),
-        _forwardingServiceMock.Object, _clockMock.Object, _delayServiceMock.Object, _loggerMock.Object, _configMock.Object);
+        _forwardingServiceMock.Object, _clockMock.Object, _delayServiceMock.Object, _loggerMock.Object, _configMock.Object, _lifetimeMock.Object);
 
     // A storage directory that an earlier run of the app left behind
     private sealed class StorageDirectory : IDisposable
@@ -546,8 +590,9 @@ public class RetryBackgroundServiceTests
             ISystemClock clock,
             ITimeDelayService timeDelayService,
             ILogger<RetryBackgroundService> logger,
-            IConfiguration configuration)
-            : base(storage, forwardingService, clock, timeDelayService, logger, configuration)
+            IConfiguration configuration,
+            IHostApplicationLifetime lifetime)
+            : base(storage, forwardingService, clock, timeDelayService, logger, configuration, lifetime)
         {
         }
         public new Task ExecuteAsync(CancellationToken stoppingToken) => base.ExecuteAsync(stoppingToken);

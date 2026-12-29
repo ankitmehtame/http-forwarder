@@ -213,7 +213,8 @@ public class FailedRequestStorage : IFailedRequestStorage, IDisposable
         }
         var content = File.ReadAllText(_storageFile);
         _storageHash = content.GetHashCode();
-        return JsonUtils.Deserialize<List<FailedRequest>>(content) ?? [];
+        // A damaged file can hold null entries, which must not block the others
+        return JsonUtils.Deserialize<List<FailedRequest?>>(content)?.OfType<FailedRequest>().ToList() ?? [];
     }
 
     public void Dispose()
