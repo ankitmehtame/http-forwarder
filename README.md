@@ -179,6 +179,8 @@ Rules are stored in `conf/rules.json`. Each rule defines how to forward a reques
 
 With `["*"]` the caller's `Content-Type` is dropped too, and the forwarded body is sent as `application/json` unless the rule's `headers` set a `Content-Type`.
 
+The forwarder drops the caller's `X-Serverless-Authorization` header from each new request before it forwards, publishes or stores it. The header authenticates the caller to the forwarder's own Cloud Run service. To send this header to a backend, set it in the rule's `headers`. To drop it from all new requests, upgrade every instance and the Cloud Function. Retries and Pub/Sub messages that an older version created keep the caller's header. The app still forwards it with them, even after the upgrade, until they finish or expire.
+
 Credit to https://httpbin.org for offering an internet based service to test REST functions.
 
 ## Retry Mechanism for Failed Requests

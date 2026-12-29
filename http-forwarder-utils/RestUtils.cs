@@ -20,7 +20,9 @@ public static class RestUtils
     private static readonly HashSet<string> IgnoredHeaders = new(StringComparer.OrdinalIgnoreCase)
     {
         "Content-Length",
-        "Host"
+        "Host",
+        // Authenticates the caller to the forwarder's own Cloud Run service, so it must not go any further.
+        "X-Serverless-Authorization"
     };
 
     private static readonly HashSet<string> EmptyAdditionalIgnoredHeaders = new(StringComparer.OrdinalIgnoreCase);

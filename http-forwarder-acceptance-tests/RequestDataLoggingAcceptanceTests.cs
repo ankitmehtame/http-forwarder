@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
@@ -48,10 +49,29 @@ public sealed class RequestDataLoggingAcceptanceTests : IDisposable
         using var response = await Send(factory, method);
 
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
-        _backend.Tokens.ShouldBe([TokenSecret]);
+        _backend.Tokens.ShouldBeEmpty();
         // The incoming and the outgoing request each log their headers.
-        _logs.Entries.Count(entry => entry.Contains("{X-Serverless-Authorization=***") && entry.Contains("{Authorization=***")).ShouldBe(2);
+        _logs.Entries.Count(entry => entry.Contains("{Authorization=***")).ShouldBe(2);
+        _logs.Entries.ShouldNotContain(entry => entry.Contains("{X-Serverless-Authorization="));
         if (method is "POST" or "PUT") ShouldHaveLoggedBodySize(times: 1);
+        ShouldNotContainSecrets();
+    }
+
+    [Theory]
+    [InlineData("GET")]
+    [InlineData("POST")]
+    public async Task RuleServerlessTokenReachesTheBackendInsteadOfTheCallerToken(string method)
+    {
+        const string ruleToken = "rule-token";
+        using var baseFactory = CreateBaseFactory();
+        using var factory = Configure(baseFactory, new ForwardingRule(method, EventName, "https://backend.test/")
+        { Headers = ImmutableDictionary<string, string>.Empty.Add("X-Serverless-Authorization", ruleToken) });
+
+        using var response = await Send(factory, method);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        _backend.Tokens.ShouldBe([ruleToken]);
+        _logs.Entries.ShouldNotContain(entry => entry.Contains(ruleToken));
         ShouldNotContainSecrets();
     }
 
@@ -64,9 +84,12 @@ public sealed class RequestDataLoggingAcceptanceTests : IDisposable
 
         using var response = await Send(factory, "POST");
         response.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+        factory.Services.GetRequiredService<IFailedRequestStorage>().GetAllRequests().ShouldHaveSingleItem()
+            .RequestHeaders.Keys.ShouldNotContain("X-Serverless-Authorization", StringComparer.OrdinalIgnoreCase);
         await RunRetry(factory);
 
         _backend.Bodies.ShouldBe([Body, Body]);
+        _backend.Tokens.ShouldBeEmpty();
         ShouldHaveLoggedBodySize(times: 2);
         ShouldNotContainSecrets();
     }
@@ -183,6 +206,7 @@ public sealed class RequestDataLoggingAcceptanceTests : IDisposable
         else (await Send(factory, "POST")).Dispose();
         var publisher = (StubPublisherClientFactory)factory.Services.GetRequiredService<IPublisherClientFactory>();
         var message = publisher.PublishedMessages.ShouldHaveSingleItem();
+        message.Data.ToStringUtf8().ShouldNotContain("X-Serverless-Authorization");
         message.PublishTime = Timestamp.FromDateTimeOffset(DateTimeOffset.UnixEpoch);
         // The rule loses its content on every instance while the message is in flight.
         state.RemoteRules = [];

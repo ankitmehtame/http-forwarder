@@ -220,6 +220,33 @@ public class FunctionUnitTests
     }
 
     [Theory]
+    [InlineData("X-Serverless-Authorization")]
+    [InlineData("x-serverless-authorization")]
+    public async Task HandleAsync_ServerlessAuthorizationHeader_PublishesWithoutIt(string headerName)
+    {
+        // Arrange
+        var inMemorySettings = CreateDefaultSettings("user-registered");
+        var setupData = Setup(requestMethod: "POST", inMemorySettings: inMemorySettings);
+        setupData.HttpContext.Request.Headers.Append(headerName, "Bearer caller-token");
+
+        var function = new http_forwarder_app.Functions.Function(setupData.MockLogger.Object, setupData.Configuration, setupData.MockPublishingService.Object);
+
+        // Act
+        await function.HandleAsync(setupData.HttpContext);
+
+        // Assert
+        setupData.MockPublishingService.Verify(
+            x => x.Publish(
+                projectId,
+                topicId,
+                It.Is<ForwardingRequest>(r =>
+                    r.RequestHeaders.ContainsKey("X-Test")
+                    && !r.RequestHeaders.Keys.Any(k => string.Equals(k, "X-Serverless-Authorization", StringComparison.OrdinalIgnoreCase)))),
+            Times.Once);
+        setupData.RespFeature.StatusCode.ShouldBe((int)HttpStatusCode.OK);
+    }
+
+    [Theory]
     [InlineData(null)]
     [InlineData("")]
     [InlineData("   ")]
