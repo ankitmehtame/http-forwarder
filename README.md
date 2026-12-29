@@ -129,7 +129,7 @@ Failed-request storage is a local JSON file with process-local locking. Pending 
     - './httpforwarder/.secrets:/app/.secrets:ro'
 ```
 conf folder is for configuration - forwarding rules live here
-storage folder is for temporary storage - up to 24 hours, after which any failed requests will be deleted
+storage folder is for temporary storage - see [What is stored](#what-is-stored)
 
 ## Usage examples
 - Forward a request to the configured target:
@@ -186,11 +186,17 @@ The application includes a robust retry mechanism for requests that fail due to 
 
 Enabling Retries: To enable retries for a specific rule, add the `"retry": { }` object to your rule definition, as shown in the sample above. Default is false, if there is no retry section in the rule.
 
-How it Works: When a forwarded request fails with a server error, it is saved to the storage volume. A background service will automatically retry the request using an exponential backoff strategy.
+How it Works: When a forwarded request fails with a server error, it is saved to the storage volume. A background service will automatically retry the request using an exponential backoff strategy. A retry that gets no response, for example because the connection is refused or times out, is delayed in the same way. After a restart, the app retries the saved requests that have not expired.
 
 Expiry: Failed requests will be retried for up to 24 hours by default. You can customize this by setting the expiry property (e.g., "expiry": "12:00:00" for 12 hours), however it is limited to a max of 24 hours. If a request cannot be successfully forwarded within this period, it will be discarded.
 
 Success/Failure: If a retry attempt is successful, the request is removed from the queue. If it fails with a client error (HTTP 4xx), it is also removed, as these errors are not typically resolved by retrying.
+
+### What is stored
+- `storage.json` holds each pending request with its body, the caller's headers and the backend's last error response, in plain text. The retry needs the body and headers.
+- `archive-<id>.json` is written when a request leaves the queue. It holds the ID, event, method, times of the first and last saved attempts, saved attempt count and body size. It does not hold the body, the headers or the error.
+- The app deletes an archive 24 hours after the request's first attempt. It checks at startup and then every hour, also when `RETRY_BACKGROUND_MONITORING_ENABLED` is `false`.
+- On Linux and macOS, only the app's user can read these files (mode `0600`). At startup, the app also sets this mode on files from older versions. Archives from older versions keep the body and headers until they expire.
 
 ## Notes and troubleshooting
 - Ensure the container/network can reach the private target (firewalls, VPNs, and Docker network settings can block access).

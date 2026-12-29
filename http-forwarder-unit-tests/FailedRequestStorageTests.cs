@@ -188,9 +188,75 @@ public class FailedRequestStorageTests : IDisposable
 
         // Assert
         var archiveContent = File.ReadAllText(archiveFilePath);
-        var archivedRequest = JsonUtils.Deserialize<FailedRequest>(archiveContent);
-        archivedRequest.ShouldNotBeNull();
-        archivedRequest.Id.ShouldBe(request.Id);
+        var archivedRequest = JsonUtils.Deserialize<ArchivedRequest>(archiveContent);
+        archivedRequest.ShouldBe(new ArchivedRequest(request.Id, "test-event", "POST", request.FirstAttempt, request.LastAttempt, request.AttemptCount, BodyBytes: 9));
+        archiveContent.ShouldNotContain(request.RequestBody);
+        archiveContent.ShouldNotContain("X-Test");
+        archiveContent.ShouldNotContain(request.LastError!);
+    }
+
+    [Fact]
+    public void Remove_WhenArchiveCannotBeWritten_ShouldStillRemoveRequest()
+    {
+        var request = CreateTestRequest();
+        _storage.Store(request);
+        Directory.CreateDirectory(Path.Combine(_storageDir, $"archive-{request.Id}.json"));
+
+        _storage.Remove(request.Id);
+
+        _storage.GetAllRequests().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void RemoveExpiredArchives_ShouldHandleArchivesFromOlderVersions()
+    {
+        var expired = CreateTestRequest() with { FirstAttempt = _startTime - Constants.RetryExpiry };
+        var current = CreateTestRequest();
+        foreach (var request in new[] { expired, current })
+        {
+            File.WriteAllText(Path.Combine(_storageDir, $"archive-{request.Id}.json"), JsonUtils.Serialize(request, true));
+        }
+
+        _storage.RemoveExpiredArchives();
+
+        Directory.GetFiles(_storageDir, "archive-*").Select(Path.GetFileName).ShouldBe([$"archive-{current.Id}.json"]);
+    }
+
+    [Fact]
+    public void Files_ShouldBeReadableOnlyByOwner()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        const UnixFileMode ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        var request = CreateTestRequest();
+        // An interrupted write can leave this file
+        File.WriteAllText(_testFilePath + ".tmp", "partial");
+
+        _storage.Store(request);
+        File.GetUnixFileMode(_testFilePath).ShouldBe(ownerOnly);
+        _storage.Remove(request.Id);
+
+        File.GetUnixFileMode(_testFilePath).ShouldBe(ownerOnly);
+        File.GetUnixFileMode(Path.Combine(_storageDir, $"archive-{request.Id}.json")).ShouldBe(ownerOnly);
+        Directory.GetFiles(_storageDir).Length.ShouldBe(2);
+    }
+
+    [Fact]
+    public void Constructor_ShouldRestrictFilesFromOlderVersions()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        const UnixFileMode ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        var archive = Path.Combine(_storageDir, $"archive-{Guid.NewGuid()}.json");
+        foreach (var file in new[] { _testFilePath, archive })
+        {
+            File.WriteAllText(file, "[]");
+            File.SetUnixFileMode(file, ownerOnly | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+        }
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection([new(Constants.STORAGE_DIR_PATH, _storageDir)]).Build();
+
+        using var storage = new FailedRequestStorage(configuration, _mockClock.Object, Mock.Of<ILogger<FailedRequestStorage>>());
+
+        File.GetUnixFileMode(_testFilePath).ShouldBe(ownerOnly);
+        File.GetUnixFileMode(archive).ShouldBe(ownerOnly);
     }
 
     [Fact]
@@ -205,7 +271,7 @@ public class FailedRequestStorageTests : IDisposable
 
         // Act
         bool archived = File.Exists(expiredArchiveFile);
-        _storage.ScheduleCleanup(true);
+        _storage.RemoveExpiredArchives();
 
         // Assert
         archived.ShouldBeTrue();
@@ -223,7 +289,7 @@ public class FailedRequestStorageTests : IDisposable
         _mockClock.Setup(x => x.UtcNow).Returns(_startTime + Constants.RetryExpiry - TimeSpan.FromMinutes(5));
 
         // Act
-        _storage.ScheduleCleanup(true); // This triggers the cleanup
+        _storage.RemoveExpiredArchives(); // This triggers the cleanup
 
         // Assert
         File.Exists(nonExpiredArchiveFile).ShouldBeTrue();
@@ -237,7 +303,7 @@ public class FailedRequestStorageTests : IDisposable
         File.WriteAllText(unloadableArchiveFile, "invalid json");
 
         // Act
-        _storage.ScheduleCleanup(true); // This triggers the cleanup
+        _storage.RemoveExpiredArchives(); // This triggers the cleanup
 
         // Assert
         File.Exists(unloadableArchiveFile).ShouldBeFalse();

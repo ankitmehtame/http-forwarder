@@ -1,3 +1,4 @@
+using System.Text;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Internal;
 using http_forwarder_app.Models;
@@ -15,11 +16,7 @@ public class FailedRequestStorage : IFailedRequestStorage, IDisposable
     private readonly ISystemClock _clock;
 
     private int _storageHash = 0;
-    private DateTimeOffset _lastCleanup = DateTimeOffset.MinValue;
     private readonly ILogger<FailedRequestStorage> _logger;
-    private readonly object _archiveLock = new();
-
-
 
     public FailedRequestStorage(IConfiguration configuration, ISystemClock clock, ILogger<FailedRequestStorage> logger)
     {
@@ -32,6 +29,7 @@ public class FailedRequestStorage : IFailedRequestStorage, IDisposable
         }
         _storageFile = configuration.GetStorageFilePath();
         _logger = logger;
+        RestrictExistingFiles();
     }
 
     public int StorageHash => _storageHash;
@@ -62,7 +60,7 @@ public class FailedRequestStorage : IFailedRequestStorage, IDisposable
                 requests.Add(request);
             }
             var newContent = JsonUtils.Serialize(requests, true);
-            File.WriteAllText(_storageFile, newContent);
+            PrivateFile.WriteAllText(_storageFile, newContent);
             var newHash = newContent.GetHashCode();
             _storageHash = newHash;
             StorageUpdated(this, EventArgs.Empty);
@@ -108,16 +106,13 @@ public class FailedRequestStorage : IFailedRequestStorage, IDisposable
             var request = requests.FirstOrDefault(r => r.Id == requestId);
             requests.RemoveAll(r => r.Id == requestId);
             var newContent = JsonUtils.Serialize(requests, true);
-            File.WriteAllText(_storageFile, newContent);
+            PrivateFile.WriteAllText(_storageFile, newContent);
             var newHash = newContent.GetHashCode();
             _storageHash = newHash;
             StorageUpdated(this, EventArgs.Empty);
             if (request != null)
             {
-                var archiveFile = _configuration.GetArchiveFilePath(request.Id);
-                var requestContent = JsonUtils.Serialize(request, true);
-                _logger.LogInformation("Archiving request {requestId} with event {eventName} to {archiveFile}", requestId, request.Rule.Event, Path.GetFileName(archiveFile));
-                File.WriteAllText(archiveFile, requestContent);
+                Archive(request);
             }
         }
         finally
@@ -126,56 +121,80 @@ public class FailedRequestStorage : IFailedRequestStorage, IDisposable
         }
     }
 
-    public void ScheduleCleanup(bool force)
+    public void RemoveExpiredArchives()
     {
-        var acquiredLock = false;
-        if (force)
-        {
-            Monitor.Enter(_archiveLock);
-            acquiredLock = true;
-        }
-        else
-        {
-            acquiredLock = Monitor.TryEnter(_archiveLock);
-        }
-        if (!acquiredLock) return;
+        _lock.EnterWriteLock();
         try
         {
-            var now = _clock.UtcNow;
-            if (!force && now < (_lastCleanup + TimeSpan.FromHours(1))) return;
-            RemoveOldArchives();
-            _lastCleanup = now;
+            foreach (var archivePath in _configuration.GetArchiveFilePaths())
+            {
+                try
+                {
+                    RemoveArchiveIfExpired(archivePath);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogWarning(ex, "Unable to read or remove archive {archiveFile}", Path.GetFileName(archivePath));
+                }
+            }
         }
         finally
         {
-            if (acquiredLock) Monitor.Exit(_archiveLock);
+            _lock.ExitWriteLock();
         }
     }
 
-    private void RemoveOldArchives()
+    private void RemoveArchiveIfExpired(string archivePath)
     {
-        lock (_archiveLock)
+        var archiveContent = File.ReadAllText(archivePath);
+        ArchivedRequest? archive;
+        try
         {
-            var archives = _configuration.GetArchiveFilePaths();
-            foreach (var archivePath in archives)
+            // Archives from older versions hold a whole FailedRequest, which has the same FirstAttempt.
+            archive = JsonUtils.Deserialize<ArchivedRequest>(archiveContent);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogInformation("Removing archive {archiveFile} as it can't be loaded - {ex}", Path.GetFileName(archivePath), ex);
+            File.Delete(archivePath);
+            return;
+        }
+        if (archive is null || _clock.UtcNow >= archive.FirstAttempt.Add(Constants.RetryExpiry))
+        {
+            _logger.LogInformation("Removing archive {archiveFile} as it has expired", Path.GetFileName(archivePath));
+            File.Delete(archivePath);
+        }
+    }
+
+    // The request is already out of the storage, so a failure here must not look like a failed removal.
+    private void Archive(FailedRequest request)
+    {
+        var archiveFile = _configuration.GetArchiveFilePath(request.Id);
+        try
+        {
+            var archive = new ArchivedRequest(request.Id, request.Rule.Event, request.Rule.Method, request.FirstAttempt, request.LastAttempt,
+                request.AttemptCount, Encoding.UTF8.GetByteCount(request.RequestBody ?? string.Empty));
+            _logger.LogInformation("Archiving request {requestId} with event {eventName} to {archiveFile}", request.Id, request.Rule.Event, Path.GetFileName(archiveFile));
+            PrivateFile.WriteAllText(archiveFile, JsonUtils.Serialize(archive, true));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Unable to archive request {requestId}", request.Id);
+        }
+    }
+
+    // Older versions created these files with the default mode, which other users can read.
+    private void RestrictExistingFiles()
+    {
+        foreach (var path in _configuration.GetArchiveFilePaths().Append(_storageFile).Where(File.Exists))
+        {
+            try
             {
-                var archiveContent = File.ReadAllText(archivePath);
-                try
-                {
-                    var now = _clock.UtcNow;
-                    var archive = JsonUtils.Deserialize<FailedRequest>(archiveContent)!;
-                    var expiry = archive.FirstAttempt.Add(Constants.RetryExpiry);
-                    if (now >= expiry)
-                    {
-                        _logger.LogInformation("Removing archive {archiveFile} as it has expired", Path.GetFileName(archivePath));
-                        File.Delete(archivePath);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogInformation("Removing archive {archiveFile} as it can't be loaded - {ex}", Path.GetFileName(archivePath), ex);
-                    File.Delete(archivePath);
-                }
+                PrivateFile.Restrict(path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning(ex, "Unable to restrict access to {file}", Path.GetFileName(path));
             }
         }
     }
@@ -184,11 +203,8 @@ public class FailedRequestStorage : IFailedRequestStorage, IDisposable
     {
         if (!File.Exists(_storageFile))
         {
-            var newContent = new List<FailedRequest>();
-            File.WriteAllText(_storageFile, JsonUtils.Serialize(newContent, true));
-            return newContent;
+            return [];
         }
-        Task.Run(() => ScheduleCleanup(false));
         var content = File.ReadAllText(_storageFile);
         _storageHash = content.GetHashCode();
         return JsonUtils.Deserialize<List<FailedRequest>>(content) ?? [];
