@@ -1,4 +1,4 @@
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 WORKDIR /app
 ARG VERSION=0.0.0
 ARG ASSEMBLY_VERSION=0.0.0
@@ -39,7 +39,7 @@ RUN dotnet build http-forwarder.slnx -c Release --no-restore \
 RUN dotnet publish http-forwarder-app/http-forwarder-app.csproj -c Release -o out --no-build
 
 # Build runtime image
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS runtime
 WORKDIR /app
 ARG APP_BUILD_ID=local
 ARG APP_COMMIT=unknown

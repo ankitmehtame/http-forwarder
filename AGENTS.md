@@ -39,7 +39,7 @@
 - Nullable reference types and implicit usings are enabled across projects.
 
 ## CI And Containers
-- GitHub Actions uses .NET SDK `10.0`, runs Release build/tests, then builds multi-arch GHCR images with Buildx.
+- GitHub Actions uses .NET SDK `11.0`, runs Release build/tests, then builds multi-arch GHCR images with Buildx.
 - Main/master image tags are semver plus `latest`; other branches get `rc-` tags.
 - `.dockerignore` intentionally excludes `.git`; keep Docker version metadata supplied via build args or `build-local-docker.sh`.
 - No separate CI/CD workflow for `Dockerfile.cloudfunction` exists in this repo; if changing it, verify manually with `docker build -f Dockerfile.cloudfunction .`.
