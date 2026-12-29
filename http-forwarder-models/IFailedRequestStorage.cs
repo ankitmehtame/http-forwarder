@@ -8,4 +8,5 @@ public interface IFailedRequestStorage
     List<FailedRequest> GetRequestsDue(DateTimeOffset? asOf = null);
     List<FailedRequest> GetAllRequests();
     void Remove(Guid requestId);
+    void RemoveExpiredArchives();
 }

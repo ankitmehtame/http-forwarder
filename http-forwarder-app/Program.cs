@@ -105,6 +105,7 @@ builder.Services.AddSingleton<CloudMessageHandlerFactory>();
 builder.Services.AddSingleton<RemoteRulePublishingService>();
 builder.Services.AddSingleton<IFailedRequestStorage, FailedRequestStorage>();
 builder.Services.AddHostedService<RetryBackgroundService>();
+builder.Services.AddHostedService<ArchiveCleanupService>();
 builder.Services.AddSingleton<ISystemClock, SystemClock>();
 builder.Services.AddSingleton<ITimeDelayService, TimeDelayService>();
 builder.Services.AddHostedService<BackgroundListeningService>();

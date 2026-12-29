@@ -1,6 +1,7 @@
 using http_forwarder_app.Models;
 using http_forwarder_app.Services;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Internal;
 using Microsoft.Extensions.Logging;
 
@@ -14,7 +15,8 @@ internal class ManualRetryBackgroundService : RetryBackgroundService
         ISystemClock clock,
         ITimeDelayService timeDelayService,
         ILogger<RetryBackgroundService> logger,
-        IConfiguration configuration) : base(storage, forwardingService, clock, timeDelayService, logger, configuration)
+        IConfiguration configuration,
+        IHostApplicationLifetime lifetime) : base(storage, forwardingService, clock, timeDelayService, logger, configuration, lifetime)
     { }
 
     public async Task ProcessPendingRequestsAsync(DateTimeOffset asOf, CancellationToken stoppingToken)

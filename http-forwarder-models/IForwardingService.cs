@@ -4,6 +4,8 @@ namespace http_forwarder_app.Models;
 
 public interface IForwardingService
 {
+    /// <summary>Finds the rule that this location processes, or null if there is none.</summary>
+    ForwardingRule? FindLocalRule(string method, string eventName);
     Task<OneOf<HttpResponseRuleResult, NoMatchingRuleResult, RemoteRuleFoundResult>> ProcessGetEvent(
         string eventName,
         string? requestHostUrl,
