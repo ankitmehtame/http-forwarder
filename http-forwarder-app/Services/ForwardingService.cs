@@ -22,6 +22,8 @@ public class ForwardingService : IForwardingService
         AppState = appState;
     }
 
+    public ForwardingRule? FindLocalRule(string method, string eventName) => RulesReader.Find(method.ToUpperInvariant(), eventName);
+
     public Task<OneOf<HttpResponseRuleResult, NoMatchingRuleResult, RemoteRuleFoundResult>> ProcessGetEvent(string eventName, string? requestHostUrl, IDictionary<string, string> requestHeaders)
     {
         return ProcessGetOrDeleteEvent(HttpMethods.Get, eventName, requestHostUrl, requestHeaders);

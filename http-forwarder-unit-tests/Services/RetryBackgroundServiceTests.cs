@@ -6,6 +6,7 @@ using http_forwarder_app.Models;
 using http_forwarder_app.Services;
 using Shouldly;
 using http_forwarder_app;
+using http_forwarder_app.Utils;
 using System.Collections.Immutable;
 
 namespace http_forwarder_unit_tests;
@@ -238,6 +239,124 @@ public class RetryBackgroundServiceTests
         _storageMock.Verify(s => s.GetAllRequests(), Times.Exactly(2));
         _delayServiceMock.Verify(d => d.DelayAsync(TimeSpan.FromHours(1), It.IsAny<CancellationToken>()), Times.Once);
         delayCallCount.ShouldBe(2);
+    }
+
+    public static TheoryData<Exception> AttemptExceptions => new()
+    {
+        new HttpRequestException(HttpRequestError.ConnectionError, "Connection refused"),
+        new TaskCanceledException("Request timed out"),
+        new InvalidOperationException("Unexpected")
+    };
+
+    [Theory]
+    [MemberData(nameof(AttemptExceptions), DisableDiscoveryEnumeration = true)]
+    public async Task ProcessPendingAsync_WhenAttemptThrows_ShouldUseExponentialDelay(Exception exception)
+    {
+        var rule = CreateRule();
+        var request = CreateTestRequest(rule) with { AttemptCount = 3 };
+        SetupThrowingAttempt(request, rule, exception);
+
+        await _service.ProcessPendingAsync(_startTime, CancellationToken.None);
+
+        _storageMock.Verify(x => x.Store(It.Is<FailedRequest>(r =>
+            r.Id == request.Id &&
+            r.AttemptCount == 4 &&
+            r.LastAttempt == _startTime &&
+            r.NextAttempt == _startTime.AddMinutes(2))), Times.Once);
+        _storageMock.Verify(x => x.Remove(It.IsAny<Guid>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ProcessPendingAsync_WhenAttemptThrows_ShouldRemoveRequestPastRuleExpiry()
+    {
+        var rule = CreateRule() with { Retry = RuleRetry.Create(allow: true, expiry: TimeSpan.FromMinutes(5)) };
+        var request = CreateTestRequest(rule);
+        SetupThrowingAttempt(request, rule, new HttpRequestException("Connection refused"));
+
+        await _service.ProcessPendingAsync(_startTime, CancellationToken.None);
+
+        _storageMock.Verify(x => x.Remove(request.Id), Times.Once);
+        _storageMock.Verify(x => x.Store(It.IsAny<FailedRequest>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ProcessPendingAsync_WhenAttemptThrowsAndRuleDisallowsRetry_ShouldRemoveRequest()
+    {
+        var rule = CreateRule() with { Retry = RuleRetry.DisabledDefault };
+        var request = CreateTestRequest(rule);
+        SetupThrowingAttempt(request, rule, new HttpRequestException("Connection refused"));
+
+        await _service.ProcessPendingAsync(_startTime, CancellationToken.None);
+
+        _storageMock.Verify(x => x.Remove(request.Id), Times.Once);
+        _storageMock.Verify(x => x.Store(It.IsAny<FailedRequest>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ProcessPendingAsync_WhenShutdownInterruptsAttempt_ShouldNotCountIt()
+    {
+        var rule = CreateRule();
+        var request = CreateTestRequest(rule);
+        _storageMock.Setup(x => x.GetRequestsDue(It.IsAny<DateTimeOffset>())).Returns([request]);
+        _forwardingServiceMock.Setup(x => x.ProcessPostEvent(request.Rule.Event, It.IsAny<string>(), request.RequestBody, request.RequestHeaders, request.IsCallerBody))
+            .Returns(() =>
+            {
+                _cts.Cancel();
+                throw new TaskCanceledException("Stopping");
+            });
+
+        await _service.ProcessPendingAsync(_startTime, _cts.Token).IgnoreCancellation();
+
+        _forwardingServiceMock.Verify(x => x.ProcessPostEvent(request.Rule.Event, It.IsAny<string>(), request.RequestBody, request.RequestHeaders, request.IsCallerBody), Times.Once);
+        _storageMock.Verify(x => x.Store(It.IsAny<FailedRequest>()), Times.Never);
+        _storageMock.Verify(x => x.Remove(It.IsAny<Guid>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WhenOutcomeCannotBeSaved_ShouldWaitBeforeNextAttempt()
+    {
+        var rule = CreateRule();
+        var request = CreateTestRequest(rule);
+        SetupThrowingAttempt(request, rule, new HttpRequestException("Connection refused"));
+        _storageMock.Setup(x => x.GetAllRequests()).Returns([request]);
+        _storageMock.Setup(x => x.StorageHash).Returns(1);
+        _storageMock.Setup(x => x.Store(It.IsAny<FailedRequest>())).Throws(new IOException("No space left on device"));
+        var delays = new List<TimeSpan>();
+        _delayServiceMock.Setup(d => d.DelayAsync(It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .Callback<TimeSpan, CancellationToken>((delay, _) =>
+            {
+                delays.Add(delay);
+                if (delays.Count == 2) _cts.Cancel();
+            })
+            .Returns(Task.CompletedTask);
+
+        await _service.ExecuteAsync(_cts.Token);
+
+        delays.ShouldBe([Constants.RetryIntervalMin, Constants.RetryIntervalMin]);
+        _storageMock.Verify(x => x.Store(It.IsAny<FailedRequest>()), Times.Exactly(2));
+    }
+
+    [Fact]
+    public async Task ProcessPendingAsync_WhenDeliveredRequestCannotBeRemoved_ShouldNotStoreItAgain()
+    {
+        var rule = CreateRule();
+        var request = CreateTestRequest(rule);
+        _storageMock.Setup(x => x.GetRequestsDue(It.IsAny<DateTimeOffset>())).Returns([request]);
+        _storageMock.Setup(x => x.Remove(request.Id)).Throws(new IOException("No space left on device"));
+        _forwardingServiceMock.Setup(x => x.ProcessPostEvent(request.Rule.Event, It.IsAny<string>(), request.RequestBody, request.RequestHeaders, request.IsCallerBody))
+            .ReturnsAsync(new HttpResponseRuleResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK), rule));
+
+        await _service.ProcessPendingAsync(_startTime, CancellationToken.None);
+
+        _storageMock.Verify(x => x.Store(It.IsAny<FailedRequest>()), Times.Never);
+    }
+
+    private void SetupThrowingAttempt(FailedRequest request, ForwardingRule rule, Exception exception)
+    {
+        _storageMock.Setup(x => x.GetRequestsDue(It.IsAny<DateTimeOffset>())).Returns([request]);
+        _forwardingServiceMock.Setup(x => x.FindLocalRule(request.Rule.Method, request.Rule.Event)).Returns(rule);
+        _forwardingServiceMock.Setup(x => x.ProcessPostEvent(request.Rule.Event, It.IsAny<string>(), request.RequestBody, request.RequestHeaders, request.IsCallerBody))
+            .ThrowsAsync(exception);
     }
 
     private FailedRequest CreateTestRequest(ForwardingRule rule)

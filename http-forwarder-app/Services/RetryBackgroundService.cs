@@ -40,67 +40,104 @@ public class RetryBackgroundService : BackgroundService
         _waitTokenSource = new CancellationTokenSource();
     }
 
-    private async Task ProcessRequestAsync(FailedRequest request)
+    /// <summary>Makes one attempt. Returns false if the outcome could not be saved, which leaves the request due.</summary>
+    private async Task<bool> ProcessRequestAsync(FailedRequest request, CancellationToken stoppingToken)
     {
+        OneOf<HttpResponseRuleResult, NoMatchingRuleResult, NoBodyRuleResult, RemoteRuleFoundResult> result;
         try
         {
-            var result = await ProcessStoredRequestAsync(request);
-
-            await result.Match(
-                ruleResult =>
-                {
-                    using var response = ruleResult.Response;
-                    if (ruleResult.Response.IsSuccessStatusCode)
-                    {
-                        // Remove request from storage if successful
-                        _storage.Remove(request.Id);
-                    }
-                    else if (ruleResult.Response.IsServerError() && ruleResult.Rule.Retry.Allow)
-                    {
-                        // Try again
-                        UpdateStorageRequest(request, ruleResult.Rule.Retry);
-                    }
-                    else
-                    {
-                        // Failure - won't be retried
-                        _logger.LogInformation("Request {requestId} for event {eventName} failed with status {statusCode}, but is not a server error. Hence, will be removed from storage",
-                            request.Id,
-                            request.Rule.Event,
-                            ruleResult.Response.StatusCode);
-                        _storage.Remove(request.Id);
-                    }
-                    return Task.CompletedTask;
-                },
-                noRule =>
-                {
-                    // Invalid request - won't be retried
-                    _logger.LogInformation("Removing request {requestId} with event {eventName} from storage as there is no matching rule", request.Id, request.Rule.Event);
-                    _storage.Remove(request.Id);
-                    return Task.CompletedTask;
-                },
-                noBody =>
-                {
-                    // Invalid request - won't be retried
-                    _logger.LogInformation("Removing request {requestId} with event {eventName} from storage as there is no body", request.Id, request.Rule.Event);
-                    _storage.Remove(request.Id);
-                    return Task.CompletedTask;
-                },
-                remoteRule =>
-                {
-                    // Invalid request - won't be retried
-                    _logger.LogInformation("Removing request {requestId} with event {eventName} from storage as it is a remote rule with tags [{tags}]",
-                        request.Id,
-                        request.Rule.Event,
-                        string.Join(", ", remoteRule.RemoteRule.Tags));
-                    _storage.Remove(request.Id);
-                    return Task.CompletedTask;
-                }
-            );
+            result = await ProcessStoredRequestAsync(request);
         }
         catch (Exception ex)
         {
+            if (stoppingToken.IsCancellationRequested)
+            {
+                _logger.LogInformation("Retry attempt for request {requestId} was interrupted by shutdown and is not counted", request.Id);
+                return true;
+            }
             _logger.LogError(ex, "Retry attempt failed for request {RequestId}", request.Id);
+            return TrySaveOutcome(request, () => HandleException(request));
         }
+        return TrySaveOutcome(request, () => HandleResult(request, result));
+    }
+
+    // An error here must not count as a failed attempt, because the backend may have accepted the request.
+    private bool TrySaveOutcome(FailedRequest request, Action save)
+    {
+        try
+        {
+            save();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Unable to save the retry outcome for request {requestId}", request.Id);
+            return false;
+        }
+    }
+
+    private void HandleException(FailedRequest request)
+    {
+        var retry = _forwardingService.FindLocalRule(request.Rule.Method, request.Rule.Event)?.Retry ?? RuleRetry.AllowedDefault;
+        if (retry.Allow)
+        {
+            UpdateStorageRequest(request, retry);
+        }
+        else
+        {
+            _logger.LogInformation("Removing request {requestId} with event {eventName} from storage as its rule no longer allows retries", request.Id, request.Rule.Event);
+            _storage.Remove(request.Id);
+        }
+    }
+
+    private void HandleResult(FailedRequest request, OneOf<HttpResponseRuleResult, NoMatchingRuleResult, NoBodyRuleResult, RemoteRuleFoundResult> result)
+    {
+        result.Switch(
+            ruleResult =>
+            {
+                using var response = ruleResult.Response;
+                if (response.IsSuccessStatusCode)
+                {
+                    // Remove request from storage if successful
+                    _storage.Remove(request.Id);
+                }
+                else if (response.IsServerError() && ruleResult.Rule.Retry.Allow)
+                {
+                    // Try again
+                    UpdateStorageRequest(request, ruleResult.Rule.Retry);
+                }
+                else
+                {
+                    // Failure - won't be retried
+                    _logger.LogInformation("Request {requestId} for event {eventName} failed with status {statusCode}, but is not a server error. Hence, will be removed from storage",
+                        request.Id,
+                        request.Rule.Event,
+                        response.StatusCode);
+                    _storage.Remove(request.Id);
+                }
+            },
+            noRule =>
+            {
+                // Invalid request - won't be retried
+                _logger.LogInformation("Removing request {requestId} with event {eventName} from storage as there is no matching rule", request.Id, request.Rule.Event);
+                _storage.Remove(request.Id);
+            },
+            noBody =>
+            {
+                // Invalid request - won't be retried
+                _logger.LogInformation("Removing request {requestId} with event {eventName} from storage as there is no body", request.Id, request.Rule.Event);
+                _storage.Remove(request.Id);
+            },
+            remoteRule =>
+            {
+                // Invalid request - won't be retried
+                _logger.LogInformation("Removing request {requestId} with event {eventName} from storage as it is a remote rule with tags [{tags}]",
+                    request.Id,
+                    request.Rule.Event,
+                    string.Join(", ", remoteRule.RemoteRule.Tags));
+                _storage.Remove(request.Id);
+            }
+        );
     }
 
     private async Task<OneOf<HttpResponseRuleResult, NoMatchingRuleResult, NoBodyRuleResult, RemoteRuleFoundResult>> ProcessStoredRequestAsync(FailedRequest request)
@@ -143,9 +180,10 @@ public class RetryBackgroundService : BackgroundService
         }
     }
 
-    // Load and process all pending requests once
-    protected async Task ProcessPendingAsync(DateTimeOffset asOf, CancellationToken stoppingToken)
+    /// <summary>Loads and processes all pending requests once. Returns false if any outcome could not be saved.</summary>
+    protected async Task<bool> ProcessPendingAsync(DateTimeOffset asOf, CancellationToken stoppingToken)
     {
+        var allSaved = true;
         var pendingNow = _storage.GetRequestsDue(asOf);
         if (pendingNow.Any())
         {
@@ -157,9 +195,10 @@ public class RetryBackgroundService : BackgroundService
             await Parallel.ForEachAsync(pendingNow, parallelOptions, async (request, token) =>
             {
                 if (token.IsCancellationRequested) return;
-                await ProcessRequestAsync(request);
+                if (!await ProcessRequestAsync(request, stoppingToken)) Volatile.Write(ref allSaved, false);
             });
         }
+        return allSaved;
     }
 
     private void OnStorageUpdated(object? sender, EventArgs e)
@@ -177,6 +216,7 @@ public class RetryBackgroundService : BackgroundService
         var maxWait = Constants.RetryIntervalMax;
         var nextAttempt = DateTimeOffset.MaxValue;
         int currentHash = 0;
+        var forceProcessing = false;
         _storage.StorageUpdated -= OnStorageUpdated;
         _storage.StorageUpdated += OnStorageUpdated;
 
@@ -192,10 +232,16 @@ public class RetryBackgroundService : BackgroundService
             var executionTime = _clock.UtcNow;
             currentHash = _storage.StorageHash;
 
-            if (currentHash != prevHash || nextAttempt <= executionTime || waitTokenSource.IsCancellationRequested || prevWaitCancellationRequested)
+            if (forceProcessing || currentHash != prevHash || nextAttempt <= executionTime || waitTokenSource.IsCancellationRequested || prevWaitCancellationRequested)
             {
                 // Storage has changed or next attempt is due, process any requests that are due now
-                await ProcessPendingAsync(executionTime, stoppingToken);
+                forceProcessing = !await ProcessPendingAsync(executionTime, stoppingToken);
+                if (forceProcessing)
+                {
+                    // The requests are still due. Storage updates must not cut this wait short, or the loop could spin.
+                    await _timeDelayService.DelayAsync(Constants.RetryIntervalMin, stoppingToken).IgnoreCancellation();
+                    continue;
+                }
 
                 try
                 {
