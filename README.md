@@ -36,6 +36,14 @@ docker build -t http-forwarder-app:latest -t http-forwarder-app:0.n .
 docker run -it --rm -p 5000:8080 --name http-forwarder-app http-forwarder-app
 ```
 
+### CPU requirement
+On x64, .NET 11 needs a CPU that supports `x86-64-v2` ([Microsoft's requirements](https://learn.microsoft.com/en-us/dotnet/core/compatibility/jit/11/minimum-hardware-requirements)). On an older CPU, the container stops at startup with a message that the CPU is missing instruction sets. The minimum for Arm64 has not changed.
+
+If Docker runs in a virtual machine, the VM's CPU type must provide these instructions. The QEMU types `kvm64` and `qemu64` do not, even on a new processor. To check a Linux host that uses glibc 2.33 or later, run this command and look for `x86-64-v2 (supported, searched)`:
+```
+/lib64/ld-linux-x86-64.so.2 --help | grep x86-64-v2
+```
+
 ## Common configuration
 
 The application is configured through environment variables. Most routing is done through JSON rule files (`conf/rules.json`).
